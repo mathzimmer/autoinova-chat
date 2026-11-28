@@ -75,7 +75,8 @@ export const conversations = pgTable("conversations", {
   id:                      serial("id").primaryKey(),
   phone:                   varchar("phone", { length: 32 }).notNull(),
   contactName:             varchar("contactName", { length: 255 }),
-  contactPhoto:            varchar("contactPhoto", { length: 512 }),
+  // text (sem limite): URLs de foto do Instagram passam de 512 chars e estouravam o insert.
+  contactPhoto:            text("contactPhoto"),
   channel:                 conversationChannelEnum("channel").default("whatsapp").notNull(),
   // Instância Evolution de origem (null = número oficial/matriz)
   instanceName:            varchar("instanceName", { length: 100 }),
