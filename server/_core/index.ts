@@ -1089,8 +1089,71 @@ async function startServer() {
 
       for (const entry of (body.entry || [])) {
         for (const messagingEvent of (entry.messaging || [])) {
-          // Skip echo messages (sent by us)
-          if (messagingEvent.message?.is_echo) continue;
+          // ECHO: mensagem enviada PELA conta da loja — inclui o que você digita
+          // pelo PRÓPRIO app do Instagram. Antes isso era descartado (sumia do CRM).
+          // Agora espelhamos como SAÍDA, com dedupe pra não duplicar o que o CRM mandou.
+          if (messagingEvent.message?.is_echo) {
+            try {
+              const mid: string | undefined = messagingEvent.message?.mid;
+              const customerId = messagingEvent.recipient?.id;     // o echo vai PARA o cliente
+              const storeId = messagingEvent.sender?.id;           // a conta da loja enviou
+              const igAcc = channel === "instagram" ? String(storeId || "") : "";
+              let echoContent = messagingEvent.message?.text || "";
+              let echoType: "text" | "image" | "audio" = "text";
+              let echoMedia: string | undefined;
+              if (!echoContent && Array.isArray(messagingEvent.message?.attachments)) {
+                for (const a of messagingEvent.message.attachments) {
+                  if (a.type === "image") { echoType = "image"; echoMedia = a.payload?.url; echoContent = "[Imagem enviada]"; }
+                  else if (a.type === "audio") { echoType = "audio"; echoMedia = a.payload?.url; echoContent = "[Áudio enviado]"; }
+                  else echoContent = `[${a.type} enviado]`;
+                }
+              }
+              console.log(`[${channel}] ECHO recebido (envio pela loja/app) → cliente ${customerId}: ${String(echoContent).slice(0, 80)}`);
+              if (!customerId || !echoContent) continue;
+              // Dedupe 1: já gravado por este mid?
+              if (mid && await getMessageByExternalId(mid)) continue;
+              // Acha (ou cria) a conversa do CLIENTE
+              let conv = await getConversationByPlatformUserId(customerId, channel);
+              if (!conv) {
+                let cName = "Cliente"; let cPhoto: string | undefined;
+                try {
+                  const profile = (channel === "instagram" && igAcc)
+                    ? await (await import("../instagramFacebook")).getInstagramProfileFor(customerId, igAcc)
+                    : await getPlatformUserProfile(customerId, channel);
+                  if (profile?.name) cName = profile.name;
+                  if (profile?.profilePic) cPhoto = profile.profilePic;
+                } catch { /* noop */ }
+                conv = await createConversation({
+                  phone: `${channel}_${customerId}`, contactName: cName, contactPhoto: cPhoto,
+                  channel, instanceName: igAcc || undefined, platformUserId: customerId,
+                  status: "open", aiActive: false, lastMessageAt: Date.now(),
+                } as any);
+              }
+              if (!conv) continue;
+              // Dedupe 2: o CRM já gravou essa MESMA saída nos últimos 2 min? (então é echo do nosso próprio envio)
+              const { listMessages } = await import("../db");
+              const recent: any[] = await listMessages(conv.id, 10).catch(() => []);
+              const dup = recent.some((m) =>
+                (m.senderType === "agent" || m.senderType === "bot") &&
+                String(m.content || "").trim() === String(echoContent).trim() &&
+                Date.now() - new Date(m.createdAt).getTime() < 2 * 60 * 1000,
+              );
+              if (dup) continue;
+              const meta: Record<string, unknown> = { platform: channel, platformUserId: customerId, viaApp: true };
+              if (echoMedia) meta.mediaUrl = echoMedia;
+              const em = await createMessage({
+                conversationId: conv.id, content: echoContent,
+                senderType: "agent", senderName: "Atendente (app)", messageType: echoType, metadata: meta,
+              } as any);
+              if (mid && em) { try { await updateMessageExternalId(em.id, mid); } catch { /* noop */ } }
+              // Resposta pelo app = atendimento humano assumiu → pausa a IA nessa conversa.
+              await updateConversation(conv.id, { lastMessageAt: Date.now(), aiActive: false } as any).catch(() => {});
+              try { const { emitNewMessage } = await import("../socket"); emitNewMessage(conv.id, em); } catch { /* noop */ }
+            } catch (e) {
+              console.error(`[${channel}] echo mirror falhou:`, e);
+            }
+            continue;
+          }
           // Skip deleted messages
           if (messagingEvent.message?.is_deleted) continue;
 
