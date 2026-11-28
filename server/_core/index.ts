@@ -1191,25 +1191,32 @@ async function startServer() {
             content = messagingEvent.message.text;
           }
 
-          // Handle attachments
+          // Handle attachments — SEMPRE guarda a URL da mídia (pra mostrar a
+          // imagem/anexo no chat), e usa rótulos claros em vez de genéricos.
           if (messagingEvent.message?.attachments) {
             for (const attachment of messagingEvent.message.attachments) {
-              if (attachment.type === "image") {
+              const url = attachment.payload?.url;
+              const t = String(attachment.type || "");
+              if (url) mediaUrl = url; // preserva o link em metadata mesmo quando não renderiza
+              if (t === "image") {
                 messageType = "image";
-                mediaUrl = attachment.payload?.url;
-                if (!content) content = "[Imagem recebida]";
-              } else if (attachment.type === "audio") {
+                if (!content) content = "📷 Imagem";
+              } else if (t === "audio") {
                 messageType = "audio";
-                mediaUrl = attachment.payload?.url;
-                if (!content) content = "[Mensagem de áudio]";
-              } else if (attachment.type === "video") {
-                if (!content) content = "[Vídeo recebido]";
-              } else if (attachment.type === "share" || attachment.type === "story_mention") {
-                if (!content) content = "[Compartilhamento recebido]";
-              } else if (attachment.type === "ig_reel" || attachment.type === "reel") {
-                if (!content) content = "[Reel compartilhado]";
+                if (!content) content = "🎤 Áudio";
+              } else if (t === "story_mention") {
+                if (url) messageType = "image"; // story costuma ser imagem/thumb
+                if (!content) content = "📸 Mencionou você num story";
+              } else if (t === "share" || t === "ig_post") {
+                if (url) messageType = "image"; // post compartilhado = foto/thumb
+                if (!content) content = "🔗 Compartilhou um post do Instagram";
+              } else if (t === "video") {
+                if (!content) content = url ? "🎬 Vídeo" : "🎬 Vídeo recebido";
+              } else if (t === "ig_reel" || t === "reel") {
+                if (!content) content = "🎬 Compartilhou um reel";
               } else {
-                if (!content) content = `[${attachment.type} recebido]`;
+                // Tipos que o Instagram não entrega pela API (ex.: figurinha).
+                if (!content) content = url ? "📎 Anexo" : "📎 Conteúdo não suportado pelo Instagram";
               }
             }
           }
