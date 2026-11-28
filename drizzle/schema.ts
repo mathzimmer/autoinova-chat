@@ -350,6 +350,25 @@ export type InsertTeamMember = typeof teamMembers.$inferInsert;
  * Códigos de login 2FA (OTP). Uma linha por desafio: guarda só o HASH do código,
  * com validade curta e limite de tentativas. Consumido no uso ou na expiração.
  */
+/**
+ * Comentários do Instagram (posts/reels). Base do funil comentário→DM: recebemos
+ * cada comentário via webhook, guardamos aqui e tratamos (responder / mandar DM).
+ */
+export const instagramComments = pgTable("instagramComments", {
+  id:           serial("id").primaryKey(),
+  commentId:    varchar("commentId", { length: 64 }).notNull().unique(), // id do comentário na Meta
+  igAccountId:  varchar("igAccountId", { length: 64 }),                   // conta da loja que recebeu
+  mediaId:      varchar("mediaId", { length: 64 }),                       // post/reel comentado
+  parentId:     varchar("parentId", { length: 64 }),                      // se for resposta a outro comentário
+  fromUserId:   varchar("fromUserId", { length: 64 }),
+  fromUsername: varchar("fromUsername", { length: 255 }),
+  text:         text("text"),
+  status:       varchar("status", { length: 20 }).default("new").notNull(), // new | replied | dm_sent | hidden | ignored
+  createdAt:    timestamp("createdAt").defaultNow().notNull(),
+});
+export type InstagramComment = typeof instagramComments.$inferSelect;
+export type InsertInstagramComment = typeof instagramComments.$inferInsert;
+
 export const loginOtps = pgTable("loginOtps", {
   id:           serial("id").primaryKey(),
   teamMemberId: integer("teamMemberId").notNull(),

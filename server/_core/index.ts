@@ -1088,6 +1088,15 @@ async function startServer() {
       const channel: "instagram" | "facebook" = objectType === "instagram" ? "instagram" : "facebook";
 
       for (const entry of (body.entry || [])) {
+        // COMENTÁRIOS (posts/reels): chegam em entry.changes, campo "comments".
+        // Base do funil comentário→DM. Fase 1: captar e guardar.
+        for (const change of (entry.changes || [])) {
+          if (change.field !== "comments") continue;
+          try {
+            const { handleInstagramComment } = await import("../instagramComments");
+            await handleInstagramComment(change.value, String(entry.id || ""));
+          } catch (e) { console.error(`[${channel}] comment handler falhou:`, e); }
+        }
         for (const messagingEvent of (entry.messaging || [])) {
           // ECHO: mensagem enviada PELA conta da loja — inclui o que você digita
           // pelo PRÓPRIO app do Instagram. Antes isso era descartado (sumia do CRM).

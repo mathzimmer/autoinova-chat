@@ -1,3 +1,4 @@
+@import url('https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap');
 @import "tailwindcss";
 @import "tw-animate-css";
 
@@ -40,44 +41,45 @@
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
-  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Geist", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
 
-/* ===== TEMA CLARO (padrão :root) ===== */
+/* ===== TEMA CLARO — padrão Auto Inova OS (tokens.css) ===== */
 :root {
-  --radius: 0.625rem;
-  --background: oklch(0.97 0.002 260);
-  --foreground: oklch(0.15 0.005 260);
-  --card: oklch(1.00 0 0);
-  --card-foreground: oklch(0.15 0.005 260);
-  --popover: oklch(1.00 0 0);
-  --popover-foreground: oklch(0.15 0.005 260);
-  --primary: oklch(0.55 0.19 145);
-  --primary-foreground: oklch(0.98 0 0);
-  --secondary: oklch(0.93 0.005 260);
-  --secondary-foreground: oklch(0.25 0.005 260);
-  --muted: oklch(0.94 0.004 260);
-  --muted-foreground: oklch(0.45 0.01 260);
-  --accent: oklch(0.93 0.005 260);
-  --accent-foreground: oklch(0.15 0.005 260);
-  --destructive: oklch(0.55 0.22 25);
-  --destructive-foreground: oklch(0.98 0 0);
-  --border: oklch(0.88 0.005 260);
-  --input: oklch(0.88 0.005 260);
-  --ring: oklch(0.55 0.19 145);
-  --chart-1: oklch(0.55 0.19 145);
-  --chart-2: oklch(0.50 0.15 220);
-  --chart-3: oklch(0.60 0.15 60);
-  --chart-4: oklch(0.45 0.20 300);
-  --chart-5: oklch(0.55 0.12 30);
-  --sidebar: oklch(0.97 0.003 260);
-  --sidebar-foreground: oklch(0.25 0.005 260);
-  --sidebar-primary: oklch(0.55 0.19 145);
-  --sidebar-primary-foreground: oklch(0.98 0 0);
-  --sidebar-accent: oklch(0.93 0.005 260);
-  --sidebar-accent-foreground: oklch(0.15 0.005 260);
-  --sidebar-border: oklch(0.88 0.005 260);
-  --sidebar-ring: oklch(0.55 0.19 145);
+  --radius: 0.75rem;                 /* card 12px; botões/campos herdam menor */
+  --background: #f5f6f8;             /* ui-bg */
+  --foreground: #121722;            /* ui-text */
+  --card: #ffffff;                  /* ui-surface */
+  --card-foreground: #121722;
+  --popover: #ffffff;
+  --popover-foreground: #121722;
+  --primary: #1f56c4;               /* ui-accent — única cor de "clique aqui" */
+  --primary-foreground: #ffffff;    /* ui-on-accent */
+  --secondary: #f0f2f5;             /* ui-surface-2 */
+  --secondary-foreground: #121722;
+  --muted: #f0f2f5;
+  --muted-foreground: #545d6b;      /* ui-text-2 */
+  --accent: #e9effb;                /* ui-accent-soft (hover/ativo suave) */
+  --accent-foreground: #1a4aa8;     /* ui-accent-text */
+  --destructive: #c02a2a;           /* ui-danger */
+  --destructive-foreground: #ffffff;
+  --border: #e3e6eb;                /* ui-border */
+  --input: #cfd4dc;                 /* ui-border-strong (borda de campo) */
+  --ring: #1f56c4;                  /* ui-accent (foco) */
+  --chart-1: #1f56c4;               /* azul ação */
+  --chart-2: #0f3d6e;               /* marinho marca */
+  --chart-3: #f27d16;               /* laranja (IA) */
+  --chart-4: #16794a;               /* verde ok */
+  --chart-5: #6443c9;               /* violeta */
+  --sidebar: #ffffff;
+  --sidebar-foreground: #545d6b;
+  --sidebar-primary: #1f56c4;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #e9effb;        /* item ativo/hover */
+  --sidebar-accent-foreground: #1a4aa8;
+  --sidebar-border: #e3e6eb;
+  --sidebar-ring: #1f56c4;
 }
 
 /* ===== TEMA ESCURO ===== */

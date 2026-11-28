@@ -156,6 +156,7 @@ import { aiDecisionRouter } from "./routers/aiDecision";
 import { rescueRouter } from "./routers/rescue";
 import { reengagementRouter } from "./routers/reengagement";
 import { whatsappTemplateRouter } from "./routers/whatsappTemplate";
+import { instagramCommentsRouter } from "./routers/instagramComments";
 import { copilotRouter } from "./routers/copilot";
 import { coachRouter } from "./routers/coach";
 import { vendorRouter } from "./routers/vendor";
@@ -789,6 +790,7 @@ export const appRouter = router({
   metaAds: metaAdsRouter,
   campaign: campaignRouter,
   whatsappTemplate: whatsappTemplateRouter,
+  instagramComments: instagramCommentsRouter,
   copilot: copilotRouter,
   coach: coachRouter,
   tokenHealth: tokenHealthRouter,
