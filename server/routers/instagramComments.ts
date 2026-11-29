@@ -1,8 +1,29 @@
 import { z } from "zod";
 import { adminProcedure, router } from "../_core/trpc";
-import { listInstagramComments, setInstagramCommentStatus } from "../instagramComments";
+import { listInstagramComments, setInstagramCommentStatus, getCommentRules, saveCommentRules } from "../instagramComments";
+
+const ruleSchema = z.object({
+  id: z.string().optional(),
+  enabled: z.boolean(),
+  keyword: z.string().optional(),
+  igAccountId: z.string().optional(),
+  publicReply: z.string().optional(),
+  dmText: z.string().optional(),
+  useAi: z.boolean().optional(),
+});
 
 export const instagramCommentsRouter = router({
+  // Regras de automação (comentário → resposta/DM).
+  getRules: adminProcedure.query(async () => {
+    return getCommentRules();
+  }),
+  saveRules: adminProcedure
+    .input(z.object({ rules: z.array(ruleSchema) }))
+    .mutation(async ({ input, ctx }) => {
+      await saveCommentRules(input.rules, ctx.user.id);
+      return { ok: true, count: input.rules.length };
+    }),
+
   list: adminProcedure
     .input(z.object({
       status: z.string().optional(),

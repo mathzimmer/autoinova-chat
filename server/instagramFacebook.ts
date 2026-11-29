@@ -95,6 +95,55 @@ export async function sendInstagramDM(
   }
 }
 
+/** Responde PUBLICAMENTE a um comentário (vira uma resposta aninhada no post). */
+export async function replyToInstagramComment(
+  igId: string,
+  commentId: string,
+  message: string
+): Promise<{ success: boolean; id?: string; error?: string }> {
+  const acc = await getInstagramAccountById(igId);
+  if (!acc) return { success: false, error: `Conta Instagram ${igId} não configurada` };
+  try {
+    const response = await axios.post(
+      `${IG_GRAPH_URL}/${commentId}/replies`,
+      { message },
+      { params: { access_token: acc.token }, headers: { "Content-Type": "application/json" } }
+    );
+    return { success: true, id: response.data?.id };
+  } catch (error: any) {
+    const errData = error?.response?.data?.error;
+    const errMsg = errData?.message || error.message;
+    console.error(`[Instagram] Falha ao responder comentário ${commentId}: [${errData?.code}] ${errMsg}`);
+    return { success: false, error: errMsg };
+  }
+}
+
+/**
+ * Manda DM A PARTIR de um comentário (funil comentário→DM). A janela de mensagem
+ * abre porque a pessoa comentou. Usa recipient.comment_id (não precisa do IGSID).
+ */
+export async function sendInstagramDMForComment(
+  igId: string,
+  commentId: string,
+  text: string
+): Promise<{ success: boolean; messageId?: string; error?: string }> {
+  const acc = await getInstagramAccountById(igId);
+  if (!acc) return { success: false, error: `Conta Instagram ${igId} não configurada` };
+  try {
+    const response = await axios.post(
+      `${IG_GRAPH_URL}/${acc.igId}/messages`,
+      { recipient: { comment_id: commentId }, message: { text } },
+      { params: { access_token: acc.token }, headers: { "Content-Type": "application/json" } }
+    );
+    return { success: true, messageId: response.data?.message_id };
+  } catch (error: any) {
+    const errData = error?.response?.data?.error;
+    const errMsg = errData?.message || error.message;
+    console.error(`[Instagram] Falha ao mandar DM do comentário ${commentId}: [${errData?.code}] ${errMsg}`);
+    return { success: false, error: errMsg };
+  }
+}
+
 /** Perfil do usuário do IG usando o token da CONTA que recebeu a mensagem. */
 export async function getInstagramProfileFor(
   igsid: string,

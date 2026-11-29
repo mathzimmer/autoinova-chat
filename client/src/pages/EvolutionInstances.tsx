@@ -14,6 +14,7 @@ import {
 import { Link } from "wouter";
 import AddInstanceWizard from "@/components/AddInstanceWizard";
 import InstagramAccountsCard from "@/components/InstagramAccountsCard";
+import InstagramCommentRulesCard from "@/components/InstagramCommentRulesCard";
 
 type Instance = {
   id: number;
@@ -704,6 +705,9 @@ export default function EvolutionInstances() {
           <h2 className="text-lg font-semibold">Instagram</h2>
         </div>
         <InstagramAccountsCard />
+        <div className="mt-4">
+          <InstagramCommentRulesCard />
+        </div>
       </div>
 
       {/* Dialog: cadastrar API Oficial */}
