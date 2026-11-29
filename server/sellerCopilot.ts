@@ -54,7 +54,8 @@ export async function suggestForConversation(conversationId: number, count = 3):
     .filter((m: any) => m.senderType !== "internal")
     .map((m: any) => {
       const role = m.senderType === "customer" ? "Cliente" : m.senderType === "bot" ? "IA" : "Atendente";
-      return `${role}: ${m.content}`;
+      const text = (m.metadata as any)?.transcribedText || m.content || "";
+      return `${role}: ${text}`;
     })
     .join("\n");
 

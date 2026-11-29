@@ -1,24 +1,24 @@
 /**
- * OpenAI LLM integration - uses the user's own OpenAI API key
- * Falls back to Manus Forge LLM if OPENAI_API_KEY is not set
+ * Cliente LLM Unificado do CRM (OpenAI -> OpenRouter -> Forge).
+ *
+ * Aceita model, temperature, maxTokens, tools e response_format (json_object / json_schema)
+ * com timeout de 45s. Garante que qualquer módulo interno funcione quer a VPS tenha
+ * OPENAI_API_KEY, OPENROUTER_API_KEY ou BUILT_IN_FORGE_API_KEY.
  */
 import { ENV } from "./_core/env";
 import { invokeLLM as invokeForge, type InvokeParams, type InvokeResult } from "./_core/llm";
 
 const OPENAI_API_URL = "https://api.openai.com/v1/chat/completions";
-const OPENAI_MODEL = "gpt-4o-mini";
+const OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions";
+const DEFAULT_OPENAI_MODEL = process.env.OPENAI_MODEL || "gpt-4o-mini";
+const DEFAULT_OPENROUTER_MODEL = process.env.OPENROUTER_MODEL || "openai/gpt-4o-mini";
 
-/**
- * Invoke LLM using OpenAI API when OPENAI_API_KEY is available,
- * otherwise falls back to Manus Forge LLM.
- */
-export async function invokeAgentLLM(params: InvokeParams): Promise<InvokeResult> {
-  // If no OpenAI key, fall back to Manus Forge
-  if (!ENV.openaiApiKey) {
-    console.log("[LLM] No OPENAI_API_KEY, using Manus Forge LLM");
-    return invokeForge(params);
-  }
+export type UnifiedInvokeParams = InvokeParams & {
+  model?: string;
+  temperature?: number;
+};
 
+function buildPayload(params: UnifiedInvokeParams, model: string): Record<string, unknown> {
   const {
     messages,
     tools,
@@ -28,29 +28,20 @@ export async function invokeAgentLLM(params: InvokeParams): Promise<InvokeResult
     response_format,
     maxTokens,
     max_tokens,
+    temperature,
   } = params;
 
-  // Normalize messages for OpenAI format
   const normalizedMessages = messages.map((msg: any) => {
     const normalized: any = { role: msg.role };
+    if (msg.tool_call_id) normalized.tool_call_id = msg.tool_call_id;
+    if (msg.name) normalized.name = msg.name;
 
-    if (msg.tool_call_id) {
-      normalized.tool_call_id = msg.tool_call_id;
-    }
-    if (msg.name) {
-      normalized.name = msg.name;
-    }
-
-    // Handle content
     if (typeof msg.content === "string") {
       normalized.content = msg.content;
     } else if (Array.isArray(msg.content)) {
-      // Convert content parts
       normalized.content = msg.content.map((part: any) => {
         if (typeof part === "string") return { type: "text", text: part };
-        if (part.type === "text") return part;
-        if (part.type === "image_url") return part;
-        // file_url is not supported by OpenAI, convert to text
+        if (part.type === "text" || part.type === "image_url") return part;
         if (part.type === "file_url") return { type: "text", text: `[File: ${part.file_url?.url}]` };
         return part;
       });
@@ -58,75 +49,106 @@ export async function invokeAgentLLM(params: InvokeParams): Promise<InvokeResult
       normalized.content = msg.content;
     }
 
-    // Preserve tool_calls for assistant messages
-    if (msg.tool_calls) {
-      normalized.tool_calls = msg.tool_calls;
-    }
-
+    if (msg.tool_calls) normalized.tool_calls = msg.tool_calls;
     return normalized;
   });
 
-  // Build payload
   const payload: Record<string, unknown> = {
-    model: OPENAI_MODEL,
+    model,
     messages: normalizedMessages,
-    max_tokens: maxTokens || max_tokens || 4096,
+    max_tokens: maxTokens || max_tokens || 2048,
   };
+  if (typeof temperature === "number") payload.temperature = temperature;
+  if (tools && tools.length > 0) payload.tools = tools;
 
-  if (tools && tools.length > 0) {
-    payload.tools = tools;
-  }
-
-  // Normalize tool_choice
   const tc = toolChoice || tool_choice;
   if (tc) {
     if (tc === "none" || tc === "auto") {
       payload.tool_choice = tc;
     } else if (tc === "required") {
-      if (tools && tools.length === 1) {
-        payload.tool_choice = { type: "function", function: { name: tools[0].function.name } };
-      } else {
-        payload.tool_choice = "auto";
-      }
-    } else if ("name" in tc) {
-      payload.tool_choice = { type: "function", function: { name: tc.name } };
+      payload.tool_choice = tools && tools.length === 1
+        ? { type: "function", function: { name: tools[0].function.name } }
+        : "auto";
+    } else if (typeof tc === "object" && "name" in tc) {
+      payload.tool_choice = { type: "function", function: { name: (tc as any).name } };
     } else {
       payload.tool_choice = tc;
     }
   }
 
-  // Response format
   const rf = responseFormat || response_format;
-  if (rf) {
-    payload.response_format = rf;
-  }
+  if (rf) payload.response_format = rf;
+  return payload;
+}
 
-  console.log(`[LLM] Calling OpenAI ${OPENAI_MODEL} with ${normalizedMessages.length} messages, ${tools?.length || 0} tools`);
+export async function invokeAgentLLM(params: UnifiedInvokeParams): Promise<InvokeResult> {
+  const errors: string[] = [];
 
-  const response = await fetch(OPENAI_API_URL, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "Authorization": `Bearer ${ENV.openaiApiKey}`,
-    },
-    body: JSON.stringify(payload),
-  });
-
-  if (!response.ok) {
-    const errorText = await response.text();
-    console.error(`[LLM] OpenAI error: ${response.status} ${response.statusText} – ${errorText}`);
-    
-    // If OpenAI fails, try falling back to Forge
-    console.log("[LLM] OpenAI failed, falling back to Manus Forge LLM");
+  // 1) OpenAI direto (quando OPENAI_API_KEY configurada)
+  if (ENV.openaiApiKey) {
+    const model = params.model && !params.model.includes("/") ? params.model : DEFAULT_OPENAI_MODEL;
     try {
-      return await invokeForge(params);
-    } catch (forgeErr) {
-      throw new Error(`LLM invoke failed (both OpenAI and Forge): OpenAI: ${response.status} – ${errorText}`);
+      const response = await fetch(OPENAI_API_URL, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${ENV.openaiApiKey}`,
+        },
+        body: JSON.stringify(buildPayload(params, model)),
+        signal: AbortSignal.timeout(45_000),
+      });
+      if (!response.ok) {
+        const errorText = (await response.text()).slice(0, 300);
+        throw new Error(`OpenAI ${response.status}: ${errorText}`);
+      }
+      const result = (await response.json()) as InvokeResult;
+      return result;
+    } catch (err: any) {
+      const msg = err?.message || String(err);
+      errors.push(msg);
+      console.error(`[LLM] OpenAI falhou (${msg}), tentando fallback...`);
     }
   }
 
-  const result = (await response.json()) as InvokeResult;
-  console.log(`[LLM] OpenAI response: model=${result.model}, finish_reason=${result.choices?.[0]?.finish_reason}, tokens=${result.usage?.total_tokens || "?"}`);
-  
-  return result;
+  // 2) OpenRouter (quando OPENROUTER_API_KEY configurada)
+  const orKey = process.env.OPENROUTER_API_KEY;
+  if (orKey) {
+    const model = params.model
+      ? (params.model.includes("/") ? params.model : `openai/${params.model}`)
+      : DEFAULT_OPENROUTER_MODEL;
+    try {
+      const response = await fetch(OPENROUTER_API_URL, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${orKey}`,
+          "HTTP-Referer": "https://autoinovacrm.com.br",
+          "X-Title": "Auto Inova CRM",
+        },
+        body: JSON.stringify(buildPayload(params, model)),
+        signal: AbortSignal.timeout(45_000),
+      });
+      if (!response.ok) {
+        const errorText = (await response.text()).slice(0, 300);
+        throw new Error(`OpenRouter ${response.status}: ${errorText}`);
+      }
+      const result = (await response.json()) as InvokeResult;
+      return result;
+    } catch (err: any) {
+      const msg = err?.message || String(err);
+      errors.push(msg);
+      console.error(`[LLM] OpenRouter falhou (${msg}), tentando fallback Forge...`);
+    }
+  }
+
+  // 3) Fallback Manus Forge (se configurado)
+  if (ENV.forgeApiKey) {
+    try {
+      return await invokeForge(params);
+    } catch (err: any) {
+      errors.push(`Forge: ${err?.message || String(err)}`);
+    }
+  }
+
+  throw new Error(`Nenhum provedor de LLM respondeu (${errors.join(" | ") || "nenhuma chave configurada"})`);
 }

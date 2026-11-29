@@ -378,6 +378,35 @@ async function initDebounce() {
         };
         console.log(`[Debounce] Conversa ${conversationId}: modo PÓS-HANDOFF (IA breve, sem vender)`);
       }
+      // Instagram Direct unificado no Agent V2 (mesmo cérebro dos Comentários → DM!)
+      if (conversation.channel === "instagram" && conversation.platformUserId) {
+        const igAccountId = (conversation as any).instanceName as string | undefined;
+        const igUserId = conversation.platformUserId;
+        const { respondAgentV2Generic } = await import("./agentV2Runtime");
+        try {
+          await respondAgentV2Generic(conversationId, {
+            text: async (body: string) => {
+              if (igAccountId) {
+                const { sendInstagramDM } = await import("./instagramFacebook");
+                return sendInstagramDM(igAccountId, igUserId, body);
+              }
+              return sendPlatformMessage("instagram", igUserId, body);
+            },
+            image: async (url: string, caption?: string) => {
+              const txt = caption ? `${caption}\n${url}` : url;
+              if (igAccountId) {
+                const { sendInstagramDM } = await import("./instagramFacebook");
+                return sendInstagramDM(igAccountId, igUserId, txt);
+              }
+              return sendPlatformMessage("instagram", igUserId, txt);
+            },
+          });
+        } finally {
+          emitTypingIndicator(conversationId, false, "Auto Inova - Instagram IA");
+        }
+        return;
+      }
+
       console.log(`[Debounce] Conversa ${conversationId}: chamando processAIMessage com flowAiOptions=${JSON.stringify(flowAiOptions)}`);
       const aiResult = await processAIMessage(conversation, recentMessages, groupedContent, flowAiOptions);
       console.log(`[Debounce] Conversa ${conversationId}: IA respondeu, interactiveMessages=${aiResult.interactiveMessages?.length || 0}`);

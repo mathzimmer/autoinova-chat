@@ -9,10 +9,16 @@ import { format } from "date-fns";
 import { ptBR } from "date-fns/locale";
 
 const TOOL_LABELS: Record<string, { label: string; icon: typeof Search; color: string }> = {
-  buscar_veiculos: { label: "Buscar Veículos", icon: Search, color: "text-blue-400" },
-  atualizar_lead: { label: "Atualizar Lead", icon: UserCheck, color: "text-green-400" },
-  resumo_estoque: { label: "Resumo Estoque", icon: FileText, color: "text-purple-400" },
-  rotear_para_vendedor: { label: "Rotear p/ Vendedor", icon: UserCheck, color: "text-orange-400" },
+  buscar_veiculos: { label: "Buscar Veículos", icon: Search, color: "text-blue-500" },
+  apresentar_veiculo: { label: "Apresentar Veículo (Fotos)", icon: FileText, color: "text-indigo-500" },
+  coletar_dado: { label: "Coletar Dado do Lead", icon: UserCheck, color: "text-emerald-500" },
+  buscar_por_caracteristica: { label: "Buscar por Opcional", icon: Search, color: "text-cyan-500" },
+  veiculos_parecidos: { label: "Veículos Parecidos", icon: Search, color: "text-sky-500" },
+  verificar_disponibilidade: { label: "Verificar Disponibilidade", icon: CheckCircle, color: "text-teal-500" },
+  comparar_veiculos: { label: "Comparar Veículos", icon: BarChart3, color: "text-violet-500" },
+  transferir_para_vendedor: { label: "Transferir p/ Vendedor", icon: UserCheck, color: "text-orange-500" },
+  atualizar_lead: { label: "Atualizar Lead (V1)", icon: UserCheck, color: "text-green-500" },
+  resumo_estoque: { label: "Resumo Estoque (V1)", icon: FileText, color: "text-purple-500" },
 };
 
 export default function AiAudit() {

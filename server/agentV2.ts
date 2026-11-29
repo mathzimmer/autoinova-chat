@@ -1034,12 +1034,36 @@ export async function runAgentV2Turn(input: {
   history: ChatTurn[];
   message: string;
 }): Promise<AgentResult> {
+  const turnStartMs = Date.now();
   const cfg = await getAgentV2Config();
   const businessInfo = await getBusinessInfo();
   const faq = await getFaq();
   await hydrateSessionFromDb(input.sessionId);
   const s = sess(input.sessionId);
   s.currentTurn = (s.currentTurn || 0) + 1; // marca o turno (pra acumular lastList nas buscas deste turno)
+
+  // Carrega itens ativos da Base de Conhecimento da loja (unifica aba Base de Conhecimento com o Agent V2)
+  let kbBlock = "";
+  try {
+    const { getDb } = await import("./db");
+    const db = await getDb();
+    if (db) {
+      const { knowledgeBase } = await import("../drizzle/schema");
+      const { eq, desc } = await import("drizzle-orm");
+      const kbItems = await db
+        .select()
+        .from(knowledgeBase)
+        .where(eq(knowledgeBase.isActive, true))
+        .orderBy(desc(knowledgeBase.updatedAt))
+        .limit(12);
+      if (kbItems.length > 0) {
+        const lines = kbItems.map((k: any) =>
+          `• ${k.title}: ${String(k.content || "").replace(/\s+/g, " ").trim().slice(0, 320)}`
+        );
+        kbBlock = `\n\n=== BASE DE CONHECIMENTO DA LOJA (informações oficiais adicionais) ===\n${lines.join("\n")}`;
+      }
+    }
+  } catch { /* opcional */ }
 
   // Regras de SEGURANÇA (fixas — não editáveis; evitam alucinação/erro de id).
   const coreRules = `REGRAS FIXAS:
@@ -1136,7 +1160,7 @@ export async function runAgentV2Turn(input: {
   const firstTurnBlock = isFirstTurn
     ? `\n\n⚠️ É A PRIMEIRA MENSAGEM DA CONVERSA: comece com uma SAUDAÇÃO curta numa mensagem e, na mensagem SEGUINTE (separada por "|||"), responda/aja sobre o que o cliente pediu.`
     : "";
-  const system = `${cfg.persona}\n\n${cfg.rules}\n\n${coreRules}\n\n=== INFORMAÇÕES DA LOJA (use somente estas) ===\n${businessInfo}\n\n=== FAQ E CONTORNO DE OBJEÇÕES ===\n${faq}${shownBlock}${selBlock}${funnelBlock}${visitBlock}${firstTurnBlock}`;
+  const system = `${cfg.persona}\n\n${cfg.rules}\n\n${coreRules}\n\n=== INFORMAÇÕES DA LOJA (use somente estas) ===\n${businessInfo}\n\n=== FAQ E CONTORNO DE OBJEÇÕES ===\n${faq}${kbBlock}${shownBlock}${selBlock}${funnelBlock}${visitBlock}${firstTurnBlock}`;
 
   const messages: LLMMsg[] = [{ role: "system", content: system }];
   for (const h of input.history.slice(-20)) messages.push({ role: h.role, content: h.content });
@@ -1312,5 +1336,27 @@ export async function runAgentV2Turn(input: {
   }
 
   await persistSessionToDb(input.sessionId);
+
+  // Observabilidade: grava tool-calls do Agent V2 na tabela aiDecisions (Auditoria IA)
+  if (/^\d+$/.test(input.sessionId) && toolTrace.length > 0) {
+    try {
+      const { createAiDecisionsBatch } = await import("./db");
+      const elapsedMs = Date.now() - turnStartMs;
+      const convId = Number(input.sessionId);
+      await createAiDecisionsBatch(
+        toolTrace.map((t) => ({
+          conversationId: convId,
+          toolName: t.name,
+          toolArgs: t.args || {},
+          toolResult: { summary: t.resultSummary },
+          customerMessage: input.message.slice(0, 500),
+          aiResponse: reply.slice(0, 500),
+          responseTimeMs: elapsedMs,
+          success: !/^Erro:/i.test(t.resultSummary || ""),
+        })),
+      );
+    } catch { /* observabilidade best-effort */ }
+  }
+
   return { reply, messages: splitMessages(reply), images, toolTrace, shownVehicles: sess(input.sessionId).shown, handoff: handoffInfo, lead: sess(input.sessionId).lead };
 }

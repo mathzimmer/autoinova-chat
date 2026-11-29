@@ -1491,11 +1491,9 @@ export async function updateLeadFunnelStatus(conversationId: number, funnelStatu
     // Oportunidade: fecha (ganho/perdido) ou atualiza o estágio da aberta
     if (funnelStatus === "fechado") {
       closeOpenOpportunity(lead.id, "won").catch(() => {}); promoteContactToCliente(lead.id).catch(() => {});
-      import("./salesCoach").then(m => m.evaluateConversation(conversationId, "ganho")).catch(() => {});
     }
     else if (funnelStatus === "perdido") {
       closeOpenOpportunity(lead.id, "lost").catch(() => {});
-      import("./salesCoach").then(m => m.evaluateConversation(conversationId, "perdido")).catch(() => {});
     }
     else { setOpenOpportunityStage(lead.id, funnelStatus).catch(() => {}); }
     // Linha do tempo: mudança de etapa (venda se "fechado")

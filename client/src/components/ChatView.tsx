@@ -14,7 +14,6 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, Di
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import SellerCopilotPanel from "@/components/SellerCopilotPanel";
-import AttendanceEvaluationCard from "@/components/AttendanceEvaluationCard";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { format } from "date-fns";
 import { ptBR } from "date-fns/locale";
@@ -159,12 +158,10 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
   const [showScheduleDialog, setShowScheduleDialog] = useState(false);
   const [scheduleAt, setScheduleAt] = useState("");
 
-  // Fotos do veículo / sugestão IA
+  // Fotos do veículo
   const [showVehiclePhotosDialog, setShowVehiclePhotosDialog] = useState(false);
   const [photoVehicleId, setPhotoVehicleId] = useState<number | null>(null);
   const [selectedPhotos, setSelectedPhotos] = useState<string[]>([]);
-  const [suggestPopoverOpen, setSuggestPopoverOpen] = useState(false);
-  const [suggestHistoryCount, setSuggestHistoryCount] = useState(10);
 
   const utils = trpc.useUtils();
 
@@ -408,21 +405,6 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
   const togglePhoto = (url: string) => {
     setSelectedPhotos(prev => prev.includes(url) ? prev.filter(u => u !== url) : prev.length >= 10 ? prev : [...prev, url]);
   };
-
-  // ── Sugestão de resposta por IA ──
-  useEffect(() => {
-    const saved = Number(localStorage.getItem("suggestHistoryCount"));
-    if (saved >= 2 && saved <= 50) setSuggestHistoryCount(saved);
-  }, []);
-
-  const suggestReplyMutation = trpc.message.suggestReply.useMutation({
-    onSuccess: (res) => {
-      setNewMessage(res.suggestion);
-      setSuggestPopoverOpen(false);
-      setTimeout(() => inputRef.current?.focus(), 50);
-    },
-    onError: (err) => toast.error("Erro na sugestão: " + err.message),
-  });
 
   const { socket } = useConversationSocket(conversationId);
 
@@ -1496,10 +1478,7 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
           </div>
         )}
 
-        {/* Coach: avaliação do atendimento (compacta) */}
-        {!noteMode && <AttendanceEvaluationCard conversationId={conversationId} />}
-
-        {/* Copiloto do vendedor — faixa compacta acima do campo de escrever */}
+        {/* Copiloto do vendedor — faixa compacta acima do campo de escrever (opcional) */}
         {!noteMode && (
           <SellerCopilotPanel
             conversationId={conversationId}
@@ -1582,47 +1561,6 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
             >
               <Car className="h-5 w-5" />
             </Button>
-            <Popover open={suggestPopoverOpen} onOpenChange={setSuggestPopoverOpen}>
-              <PopoverTrigger asChild>
-                <Button
-                  variant="ghost" size="icon"
-                  disabled={isSending}
-                  className="shrink-0 text-[#54656f] hover:text-[#00a884] hover:bg-[#e9edef]"
-                  title="IA: sugerir resposta"
-                >
-                  {suggestReplyMutation.isPending ? <Loader2 className="h-5 w-5 animate-spin text-[#00a884]" /> : <Sparkles className="h-5 w-5" />}
-                </Button>
-              </PopoverTrigger>
-              <PopoverContent align="start" className="w-64 p-3 bg-[#ffffff] border-[#e9edef]">
-                <p className="text-xs font-semibold text-[#54656f] pb-2">Sugestão de resposta (IA)</p>
-                <div className="flex items-center gap-2 mb-2">
-                  <span className="text-xs text-[#54656f] flex-1">Histórico:</span>
-                  <Select
-                    value={String(suggestHistoryCount)}
-                    onValueChange={v => { setSuggestHistoryCount(Number(v)); localStorage.setItem("suggestHistoryCount", v); }}
-                  >
-                    <SelectTrigger className="h-7 w-32 text-xs bg-[#e9edef] border-0 text-[#111b21]"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="5">5 mensagens</SelectItem>
-                      <SelectItem value="10">10 mensagens</SelectItem>
-                      <SelectItem value="20">20 mensagens</SelectItem>
-                      <SelectItem value="30">30 mensagens</SelectItem>
-                      <SelectItem value="50">50 mensagens</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <Button
-                  size="sm"
-                  className="w-full h-8 text-xs bg-[#00a884] hover:bg-[#00a884]/90 text-white"
-                  disabled={suggestReplyMutation.isPending}
-                  onClick={() => suggestReplyMutation.mutate({ conversationId, historyCount: suggestHistoryCount })}
-                >
-                  {suggestReplyMutation.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" /> : <Sparkles className="h-3.5 w-3.5 mr-1" />}
-                  Gerar sugestão
-                </Button>
-                <p className="text-[10px] text-[#54656f] mt-2">A sugestão entra no campo de mensagem — revise antes de enviar.</p>
-              </PopoverContent>
-            </Popover>
             <Button
               variant="ghost" size="icon"
               onClick={() => setNoteMode(v => !v)}

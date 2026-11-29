@@ -14,15 +14,32 @@ import { and, gt, isNotNull, desc } from "drizzle-orm";
 import { analyzeConversation } from "./conversationIntelligence";
 
 const MAX_PER_RUN = 15;
+const COOLDOWN_MS = 15 * 60 * 1000;     // mínimo 15 min entre reanálises do mesmo lead (evita queimar tokens a cada "ok")
+const SETTLE_DELAY_MS = 3 * 60 * 1000;  // aguarda 3 min de pausa na conversa antes de analisar
+let runningLocal = false;
 
 export async function runAutoQualify(): Promise<void> {
+  if (runningLocal) return;
   if ((await getSetting("auto_qualify_enabled")) !== "true") return;
+  runningLocal = true;
+  try {
+    const { withJobLock } = await import("./jobLock");
+    await withJobLock("auto_qualify", async () => {
+      await runAutoQualifyInner();
+    });
+  } finally {
+    runningLocal = false;
+  }
+}
+
+async function runAutoQualifyInner(): Promise<void> {
   const db = await getDb();
   if (!db) return;
 
   const capStage = (await getSetting("auto_qualify_max_stage")) || "negociando";
   const capRank = funnelRank(capStage);
-  const cutoff = Date.now() - 3 * 24 * 60 * 60 * 1000; // ativos nos últimos 3 dias
+  const now = Date.now();
+  const cutoff = now - 3 * 24 * 60 * 60 * 1000; // ativos nos últimos 3 dias
 
   let candidates;
   try {
@@ -43,6 +60,10 @@ export async function runAutoQualify(): Promise<void> {
     const lastMsg = Number(conv.lastCustomerMessageAt || 0);
     const lastQ = Number(meta.autoQualifiedAt || 0);
     if (lastQ >= lastMsg) continue; // já analisado após a última mensagem do cliente
+    if (now - lastMsg < SETTLE_DELAY_MS) continue; // conversa ainda em rajada ativa — aguarda assentar
+    if (lastQ > 0 && now - lastQ < COOLDOWN_MS) continue; // cooldown de 15 min por conversa
+    // Não interfere enquanto o bot está ativamente triando (foca em coexistência/humano/pós-handoff)
+    if (conv.aiActive && conv.routingState !== "human" && conv.routingState !== "handed_off") continue;
 
     // Precisa ter lead (senão não há o que qualificar) — marca como visto e segue
     const lead = (conv.phone ? await getCanonicalLead(conv.phone) : undefined) || (await getLeadByConversationId(conv.id));

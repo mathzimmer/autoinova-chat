@@ -169,10 +169,10 @@ async function startServer() {
     import("../flowEngine").then(m => m.runFlowNoReplyCheck().catch(e => console.error("[FlowNoReply] erro:", e)));
   }, 60000);
 
-  // Auto-qualificação de leads por IA (a cada 2 min, se ligado nas configs)
+  // Auto-qualificação de leads por IA (a cada 5 min, com cooldown de 15 min por conversa)
   setInterval(() => {
     import("../autoQualify").then(m => m.runAutoQualify().catch(e => console.error("[AutoQualify] erro:", e)));
-  }, 120000);
+  }, 5 * 60 * 1000);
 
   // Encerra leads parados (sem resposta há X dias → "perdido"), 1x por hora
   setInterval(() => {
@@ -1217,6 +1217,17 @@ async function startServer() {
                 if (!content) content = "📷 Imagem";
               } else if (t === "audio") {
                 messageType = "audio";
+                if (url) {
+                  try {
+                    const { transcribeAudio } = await import("./voiceTranscription");
+                    const tr = await transcribeAudio({
+                      audioUrl: url,
+                      language: "pt",
+                      prompt: "Transcrever mensagem de voz de cliente sobre veículos no Instagram",
+                    });
+                    if (tr && "text" in tr && tr.text) content = tr.text;
+                  } catch { /* fallback rótulo */ }
+                }
                 if (!content) content = "🎤 Áudio";
               } else if (t === "story_mention") {
                 if (url) messageType = "image"; // story costuma ser imagem/thumb

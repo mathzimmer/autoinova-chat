@@ -8,7 +8,7 @@
 import { eq, desc, and, gte, inArray } from "drizzle-orm";
 import { conversationInsights, messages as messagesTable, conversations as convTable } from "../drizzle/schema";
 import { getDb, getSetting, calculateTemperature } from "./db";
-import { invokeLLM } from "./_core/llm";
+import { invokeAgentLLM as invokeLLM } from "./openaiLLM";
 import { validateLeadArgs } from "./leadValidation";
 import { scoreLead, temperatureFromScore, combineTemperature } from "./leadScore";
 
@@ -162,6 +162,8 @@ export async function analyzeConversation(conversationId: number): Promise<Insig
         { role: "system", content: SYSTEM + styleDirective },
         { role: "user", content: `Conversa (${ordered.length} mensagens):\n\n${transcript}\n\nRetorne o JSON de análise:` },
       ],
+      response_format: { type: "json_object" },
+      temperature: 0.2,
     });
     const rawContent = resp.choices?.[0]?.message?.content;
     let raw = (typeof rawContent === "string" ? rawContent : "").trim();
@@ -232,12 +234,13 @@ export async function analyzeConversation(conversationId: number): Promise<Insig
       || (await db.select().from(leads).where(eq(leads.conversationId, conversationId)).limit(1))[0];
     if (lead) {
       const upd: Record<string, unknown> = { temperature: parsed.temperature as any, score: parsed.score };
-      // Preenche o que a IA detectou SEM sobrescrever cadastro manual existente
-      // Interesse é DINÂMICO: sempre reflete o carro mais recente detectado.
-      // (Diferente dos dados cadastrais abaixo, que não sobrescrevem o manual.)
-      if (parsed.vehicleInterest && parsed.vehicleInterest !== "não definido") upd.vehicleInterest = parsed.vehicleInterest;
-      if (parsed.hasTrade != null) upd.hasTrade = parsed.hasTrade;
-      if (parsed.tradeVehicle) upd.tradeVehicle = parsed.tradeVehicle;
+      // Só atualiza vehicleInterest por texto livre se ainda NÃO houver vehicleId vinculado
+      // (evita desalinhar o carro real do estoque escolhido pelo vendedor ou pelo Agent V2).
+      if (!lead.vehicleId && parsed.vehicleInterest && parsed.vehicleInterest !== "não definido") {
+        upd.vehicleInterest = parsed.vehicleInterest;
+      }
+      if (parsed.hasTrade != null && lead.hasTrade == null) upd.hasTrade = parsed.hasTrade;
+      if (parsed.tradeVehicle && !lead.tradeVehicle) upd.tradeVehicle = parsed.tradeVehicle;
 
       // PR#3 — dados cadastrais estruturados: valida (mesmo validador da tool,
       // PR#1) e preenche SOMENTE colunas vazias (não sobrescreve cadastro manual).
@@ -280,11 +283,16 @@ export async function analyzeConversation(conversationId: number): Promise<Insig
         funnelTemp,
         parsed.temperature === "muito_quente",
       );
+      // Mantém score/temperatura unificados entre leads e conversationInsights
+      parsed.score = compScore;
+      parsed.temperature = upd.temperature as InsightResult["temperature"];
 
       // A IA NÃO decide qualidade nem visita — quem marca é o VENDEDOR.
-      // Ela continua analisando e o resultado fica disponível como leitura
-      // (objeções, próxima ação), mas não grava julgamento no lead.
       await db.update(leads).set(upd as any).where(eq(leads.id, lead.id));
+      await db.update(conversationInsights)
+        .set({ score: compScore, temperature: upd.temperature as any })
+        .where(eq(conversationInsights.conversationId, conversationId))
+        .catch(() => {});
     }
   } catch { /* opcional */ }
 
@@ -294,17 +302,31 @@ export async function analyzeConversation(conversationId: number): Promise<Insig
 
 /**
  * Analisa em lote as conversas de uma fonte/período.
- * source: "matriz" ou nome de instância; sinceDays: janela (1 = hoje, 7 = semana).
+ * Suporta: "matriz", "official:<phoneNumberId>", "zernio:<accountId>", "ig:<id>", "instagram" ou nome Evolution.
  */
 export async function analyzeBulk(opts: { source?: string; sinceDays: number; limit?: number }): Promise<{ analyzed: number }> {
   const db = await getDb();
   if (!db) return { analyzed: 0 };
-  const { ne } = await import("drizzle-orm");
+  const { isNull } = await import("drizzle-orm");
   const since = new Date(Date.now() - opts.sinceDays * 24 * 60 * 60 * 1000);
 
-  const conds = [gte(convTable.lastMessageAt, since.getTime()), eq(convTable.archived, false)];
-  if (!opts.source || opts.source === "matriz") conds.push(ne(convTable.channel, "evolution" as any));
-  else { conds.push(eq(convTable.channel, "evolution" as any)); conds.push(eq(convTable.instanceName, opts.source)); }
+  const conds: any[] = [gte(convTable.lastMessageAt, since.getTime()), eq(convTable.archived, false)];
+  const src = opts.source;
+  if (!src || src === "all") {
+    // todas as fontes
+  } else if (src === "matriz") {
+    conds.push(eq(convTable.channel, "whatsapp" as any), isNull(convTable.instanceName));
+  } else if (src.startsWith("official:")) {
+    conds.push(eq(convTable.channel, "whatsapp" as any), eq(convTable.instanceName, src.slice("official:".length)));
+  } else if (src.startsWith("zernio:")) {
+    conds.push(eq(convTable.channel, "zernio" as any), eq(convTable.instanceName, src.slice("zernio:".length)));
+  } else if (src === "instagram") {
+    conds.push(eq(convTable.channel, "instagram" as any));
+  } else if (src.startsWith("ig:")) {
+    conds.push(eq(convTable.channel, "instagram" as any), eq(convTable.instanceName, src.slice("ig:".length)));
+  } else {
+    conds.push(eq(convTable.channel, "evolution" as any), eq(convTable.instanceName, src));
+  }
 
   const convs = await db.select({ id: convTable.id }).from(convTable)
     .where(and(...conds)).orderBy(desc(convTable.lastMessageAt)).limit(opts.limit ?? 40);

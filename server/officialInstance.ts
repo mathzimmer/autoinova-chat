@@ -283,6 +283,29 @@ export async function handleOfficialEcho(body: any, phoneNumberId: string): Prom
           assignedTo: ownerAssigneeId,
           source: "echo_official",
         });
+
+        // Transcreve áudio enviado pelo vendedor no celular (assíncrono via Groq/Whisper)
+        // para que Inteligência Silenciosa e Performance enxerguem o atendimento completo.
+        if (messageType === "audio" && mediaUrl && result.message?.id) {
+          const msgId = result.message.id;
+          const convId = result.conversationId;
+          void (async () => {
+            try {
+              const t = await transcribeAudio({
+                audioUrl: mediaUrl,
+                language: "pt",
+                prompt: "Transcrever mensagem de voz do vendedor sobre veículos, valores, troca e financiamento",
+              });
+              if (t && "text" in t && t.text) {
+                const { updateMessageMetadata } = await import("./db");
+                await updateMessageMetadata(msgId, { transcribedText: t.text });
+                emitConversationUpdate(convId, {});
+              }
+            } catch (e) {
+              console.error("[Official] transcrição de áudio echo falhou:", e);
+            }
+          })();
+        }
       }
     } catch (err) {
       console.error("[Official] erro ao espelhar echo de coexistência:", err);

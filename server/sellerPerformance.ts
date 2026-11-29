@@ -21,7 +21,7 @@ import {
   sellerEvaluations,
 } from "../drizzle/schema";
 import { getDb } from "./db";
-import { invokeLLM } from "./_core/llm";
+import { invokeAgentLLM as invokeLLM } from "./openaiLLM";
 
 // ── Metas / benchmarks configuráveis (padrões de um gerente exigente) ──────────
 const TARGET_CONVERSION = 0.2;      // 20% de conversão = nota máxima nesse pilar

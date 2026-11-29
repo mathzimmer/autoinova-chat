@@ -748,25 +748,11 @@ export async function handleEvolutionWebhook({ event, instanceName, data, io }: 
             const { runEvolutionAI } = await import("./evolutionAI");
             runEvolutionAI(mirrored.conversationId, audioTranscript || parsed.content);
           } else if (!wasEvolutionSentByUs(parsed.messageId)) {
-            // Coexistência: o agente da Meta responde no app e a Evolution espelha.
-            // Se a mensagem de saída for a FRASE de transferência, roteia o lead
-            // pro vendedor certo (analisa carro → loja → vendedor → notifica).
+            // fromMe que NÃO saiu do sistema = vendedor respondeu pelo celular →
+            // pausa IA, fluxo ativo e debounce imediatamente (regra de ouro da coexistência).
             try {
-              const { maybeRouteCoexistenceHandoff } = await import("./metaAgent");
-              maybeRouteCoexistenceHandoff(mirrored.conversationId, audioTranscript || parsed.content).catch(() => {});
-            } catch { /* noop */ }
-            // fromMe que NÃO saiu do sistema = o dono/agente respondeu pelo app →
-            // se a NOSSA IA (agentV2) estava ativa aqui, pausa (takeover manual).
-            try {
-              const { getConversationById, updateConversation, createMessage } = await import("./db");
-              const c: any = await getConversationById(mirrored.conversationId);
-              if (c?.aiActive || c?.routingState === "ai_agent") {
-                await updateConversation(mirrored.conversationId, { aiActive: false, routingState: "human" } as any);
-                const sys = await createMessage({ conversationId: mirrored.conversationId, content: "🤚 Você respondeu pelo WhatsApp — IA pausada nesta conversa. Reative pela aba IA quando quiser.", senderType: "internal", senderName: "Sistema", messageType: "system" } as any);
-                emitNewMessage(mirrored.conversationId, sys);
-                emitConversationUpdate(mirrored.conversationId, {});
-                console.log(`[Evolution] IA pausada (dono assumiu pelo app) conv=${mirrored.conversationId}`);
-              }
+              const { pauseAutomationOnHumanReply } = await import("./coexistence");
+              await pauseAutomationOnHumanReply(mirrored.conversationId, { source: "echo_evolution" });
             } catch (e) { console.error("[Evolution] pausar IA no takeover falhou:", e); }
           }
         } else {

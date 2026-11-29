@@ -5,7 +5,7 @@ import { eq, desc } from "drizzle-orm";
 import { protectedProcedure, router } from "../_core/trpc";
 import { getDb, getSetting, upsertSetting } from "../db";
 import { metaAds as metaAdsTable } from "../../drizzle/schema";
-import { invokeLLM } from "../_core/llm";
+import { invokeAgentLLM as invokeLLM } from "../openaiLLM";
 import {
   createOrGetCampaign, createAdSet, uploadAdImage, createAd, metaPost,
   setAdStatus, importAdsFromMeta, listCampaigns, listAdSets, createAdInExistingAdSet,

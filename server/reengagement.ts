@@ -139,6 +139,52 @@ export function decideNextAttempt(
 
 const OPT_OUT_REGEX = /\b(parar|pare|sair|cancelar|descadastrar|nao quero|não quero|nao tenho interesse|não tenho interesse|stop)\b/i;
 
+/** Gera mensagem curta e natural de reengajamento via cliente LLM unificado. */
+async function generateReengagementAiMessage(
+  customerName: string | null,
+  leadData: { vehicleInterest?: string | null; paymentMethod?: string | null; attemptNumber: number },
+  aiMessages: string[],
+): Promise<string> {
+  const nome = customerName || "cliente";
+  const veiculo = leadData.vehicleInterest || "veículo";
+  const tentativa = leadData.attemptNumber;
+  const contexto = aiMessages[Math.min(tentativa - 1, aiMessages.length - 1)]
+    || REENGAGEMENT_DEFAULTS.aiMessages[Math.min(tentativa - 1, 2)];
+  const storeCfg = await getStoreConfig();
+  const prompt = `Você é assistente da ${storeCfg.displayName}, concessionária de veículos.
+
+Escreva UMA mensagem de WhatsApp curta (2-3 linhas no máximo) de retomada para ${nome}.
+Esse cliente demonstrou interesse em: ${veiculo}.
+${leadData.paymentMethod ? `Forma de pagamento: ${leadData.paymentMethod}.` : ""}
+Contexto: ${contexto}
+
+Regras: máximo 3 frases curtas, sem markdown/asteriscos, natural como WhatsApp, termine com uma pergunta simples.`;
+
+  try {
+    const { invokeAgentLLM } = await import("./openaiLLM");
+    const result = await invokeAgentLLM({
+      messages: [
+        { role: "system", content: "Você escreve mensagens curtas e naturais de WhatsApp para concessionária." },
+        { role: "user", content: prompt },
+      ],
+      maxTokens: 200,
+      temperature: 0.6,
+    });
+    const text = result.choices?.[0]?.message?.content;
+    if (typeof text === "string" && text.trim().length > 0) {
+      return text.replace(/\*\*(.*?)\*\*/g, "$1").replace(/\*(.*?)\*/g, "$1").replace(/^#{1,6}\s+/gm, "").trim();
+    }
+  } catch (e) {
+    console.error("[Reengagement] Falha ao gerar mensagem via IA:", e);
+  }
+  const fallbacks = [
+    `Oi ${nome}! Tudo bem? Vi que você tinha interesse no ${veiculo}. Ainda quer mais informações?`,
+    `${nome}, o ${veiculo} que você consultou ainda está disponível. Quer agendar uma visita ou ver mais detalhes?`,
+    `Olá ${nome}! Encerrando nosso contato por enquanto. Quando quiser retomar, é só chamar aqui.`,
+  ];
+  return fallbacks[Math.min(tentativa - 1, 2)];
+}
+
 /**
  * Alerta silencioso de SLA para coexistência: avisa o vendedor/gestor no sino do CRM
  * quando um lead mandou mensagem e está aguardando resposta há mais de `slaAlertMinutes`.
@@ -354,13 +400,11 @@ export async function runReengagementJob(): Promise<{ sent: number; skipped: num
           ok = await triggerRescueFlow(conv.id, flowId, conv.phone, conv.contactName || undefined, attemptNumber);
           usedMessage = `[Fluxo de resgate #${flowId}, tentativa ${attemptNumber}]`;
         } else if (effectiveStrategy === "ai_message") {
-          const { generateFollowUpMessage, FOLLOW_UP_DEFAULTS } = await import("./followUp");
-          usedMessage = await generateFollowUpMessage(conv.contactName, {
+          usedMessage = await generateReengagementAiMessage(conv.contactName, {
             vehicleInterest: lead?.vehicleInterest,
-            intention: lead?.intention,
             paymentMethod: lead?.paymentMethod,
             attemptNumber,
-          }, { ...FOLLOW_UP_DEFAULTS, messages: config.aiMessages });
+          }, config.aiMessages);
 
           const { resolveChannelSender } = await import("./channelAdapter");
           const sender = await resolveChannelSender(conv.id);

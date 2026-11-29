@@ -89,15 +89,36 @@ export async function respondAgentV2Generic(conversationId: number, sender: Agen
   let out;
   try {
     out = await runAgentV2Turn({ sessionId: String(conversationId), history: history.slice(-20), message: messageText });
-  } catch (e) {
+  } catch (e: any) {
     console.error("[AgentV2Runtime] runAgentV2Turn falhou:", e);
+    try {
+      const { createTeamNotification, getActiveTeamMembers, getUserByOpenId } = await import("./db");
+      const admins = (await getActiveTeamMembers()).filter((m: any) => m.cargo === "admin" || m.cargo === "gerente");
+      for (const adm of admins.slice(0, 3)) {
+        const usr = await getUserByOpenId(`team_member_${adm.id}`).catch(() => null);
+        await createTeamNotification({
+          userId: usr?.id || adm.id,
+          type: "ai_error",
+          title: `⚠️ IA (V2) falhou ao responder ${conv.contactName || conv.phone}`,
+          message: String(e?.message || "Erro na LLM — verifique chaves/créditos.").slice(0, 220),
+          conversationId,
+        });
+      }
+    } catch { /* best-effort */ }
     return;
   }
 
-  // FOTOS primeiro (sem legenda), depois o TEXTO em bolhas.
+  // FOTOS primeiro (sem legenda), depois o TEXTO em bolhas (gravando externalId para evitar eco duplicado).
   for (const img of out.images || []) {
-    try { await sender.image(img.url, undefined); } catch (e) { console.error("[AgentV2Runtime] envio foto falhou:", e); }
-    const im = await createMessage({ conversationId, content: "[Imagem do veículo]", senderType: "bot", senderName: BOT_NAME, messageType: "image", metadata: { mediaUrl: img.url } });
+    let mediaExternalId: string | undefined;
+    try {
+      const r: any = await sender.image(img.url, undefined);
+      mediaExternalId = r?.messageId || r?.key?.id || undefined;
+    } catch (e) { console.error("[AgentV2Runtime] envio foto falhou:", e); }
+    const im = await createMessage({
+      conversationId, content: "[Imagem do veículo]", senderType: "bot", senderName: BOT_NAME, messageType: "image",
+      metadata: { mediaUrl: img.url }, externalId: mediaExternalId,
+    });
     emitNewMessage(conversationId, im);
     await new Promise((r) => setTimeout(r, 300));
   }
@@ -107,13 +128,20 @@ export async function respondAgentV2Generic(conversationId: number, sender: Agen
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i];
     if (!part) continue;
-    try { await sender.text(part); } catch (e) { console.error("[AgentV2Runtime] envio texto falhou:", e); }
-    const bm = await createMessage({ conversationId, content: part, senderType: "bot", senderName: BOT_NAME, messageType: "text" });
+    let textExternalId: string | undefined;
+    try {
+      const r: any = await sender.text(part);
+      textExternalId = r?.messageId || r?.key?.id || undefined;
+    } catch (e) { console.error("[AgentV2Runtime] envio texto falhou:", e); }
+    const bm = await createMessage({
+      conversationId, content: part, senderType: "bot", senderName: BOT_NAME, messageType: "text",
+      externalId: textExternalId,
+    });
     emitNewMessage(conversationId, bm);
     if (i < parts.length - 1) await new Promise((r) => setTimeout(r, 250));
   }
 
-  // HANDOFF real (mesma lógica do canal oficial).
+  // HANDOFF real (paridade total com agentV2Channel: pausa IA, salva CPF/nascimento e handedOffAt).
   if (out.handoff) {
     try {
       const L: any = out.lead || {};
@@ -122,11 +150,23 @@ export async function respondAgentV2Generic(conversationId: number, sender: Agen
       await upsertLead({
         conversationId, phone: conv.phone || "",
         name: L.nome, city: L.cidade,
+        cpf: L.finCpf, birthDate: L.finNascimento,
         vehicleId: L.veiculoId, vehicleInterest: vehTitle || L.veiculoInteresse,
         hasTrade: L.temTroca, tradeVehicle: L.trocaModelo, tradeYear: L.trocaAno, tradeKm: L.trocaKm,
         paymentMethod: L.pagamento, downPayment: L.finEntrada,
         notes: out.handoff.resumo, funnelStatus: "encaminhado_vendedor",
       } as any);
+
+      const when = new Date();
+      const prevMeta = ((conv as any).metadata as Record<string, unknown>) || {};
+      await updateConversation(conversationId, {
+        aiActive: false,
+        routingState: "handed_off",
+        metadata: { ...prevMeta, handedOffAt: when.toISOString() },
+      } as any);
+      const { emitConversationUpdate } = await import("./socket");
+      emitConversationUpdate(conversationId, { aiActive: false, routingState: "handed_off" });
+
       const assigned = await assignSellerRoundRobin(conversationId, { phone: conv.phone || undefined, contactName: conv.contactName || undefined });
       if (assigned?.seller?.phone) {
         const notif = await sendSellerNotification(assigned.seller.phone, {
@@ -140,17 +180,19 @@ export async function respondAgentV2Generic(conversationId: number, sender: Agen
           paymentMethod: L.pagamento,
           downPayment: L.finEntrada,
         });
-        const hora = new Date().toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+        const hora = when.toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
         const nota = `🔁 Lead transferido para ${assigned.seller.name} (${assigned.storeLocation}) em ${hora}.`;
         const sysMsg = await createMessage({ conversationId, content: nota, senderType: "internal", senderName: "Sistema", messageType: "system" } as any);
         emitNewMessage(conversationId, sysMsg);
-        // Registra no chat a MENSAGEM enviada ao vendedor (texto exato).
         if (notif?.message) {
           const notifMsg = await createMessage({ conversationId, content: `📤 Mensagem enviada ao vendedor (${assigned.seller.name}):\n\n${notif.message}`, senderType: "internal", senderName: "Sistema", messageType: "system" } as any);
           emitNewMessage(conversationId, notifMsg);
         }
-        const meta = ((conv as any).metadata as Record<string, unknown>) || {};
-        await updateConversation(conversationId, { metadata: { ...meta, handedOffAt: new Date().toISOString(), assignedSellerId: assigned.seller.id, assignedSellerName: assigned.seller.name, assignedStore: assigned.storeLocation } } as any);
+        await updateConversation(conversationId, {
+          aiActive: false,
+          routingState: "handed_off",
+          metadata: { ...prevMeta, handedOffAt: when.toISOString(), assignedSellerId: assigned.seller.id, assignedSellerName: assigned.seller.name, assignedStore: assigned.storeLocation },
+        } as any);
       }
     } catch (e) {
       console.error("[AgentV2Runtime] handoff falhou:", e);

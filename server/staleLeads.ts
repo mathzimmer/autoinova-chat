@@ -17,6 +17,13 @@ const DEFAULT_DAYS = 14;
 const MAX_PER_RUN = 100;
 
 export async function runStaleLeadCheck(): Promise<void> {
+  const { withJobLock } = await import("./jobLock");
+  await withJobLock("stale_leads", async () => {
+    await runStaleLeadCheckInner();
+  });
+}
+
+async function runStaleLeadCheckInner(): Promise<void> {
   const db = await getDb();
   if (!db) return;
 
