@@ -144,6 +144,23 @@ export async function sendInstagramDMForComment(
   }
 }
 
+/** Esconde (ou reexibe) um comentário no post. */
+export async function hideInstagramComment(
+  igId: string,
+  commentId: string,
+  hide: boolean
+): Promise<{ success: boolean; error?: string }> {
+  const acc = await getInstagramAccountById(igId);
+  if (!acc) return { success: false, error: `Conta Instagram ${igId} não configurada` };
+  try {
+    await axios.post(`${IG_GRAPH_URL}/${commentId}`, { hide }, { params: { access_token: acc.token } });
+    return { success: true };
+  } catch (error: any) {
+    const errMsg = error?.response?.data?.error?.message || error.message;
+    return { success: false, error: errMsg };
+  }
+}
+
 /** Perfil do usuário do IG usando o token da CONTA que recebeu a mensagem. */
 export async function getInstagramProfileFor(
   igsid: string,

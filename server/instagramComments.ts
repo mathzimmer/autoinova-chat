@@ -18,16 +18,19 @@ export type CommentRule = {
   publicReply?: string;   // resposta pública no comentário (opcional)
   dmText?: string;        // DM com texto FIXO (usado quando useAi = false)
   useAi?: boolean;        // true = a IA gera a DM conforme o comentário (ignora dmText)
+  aiInstruction?: string; // como a IA deve CONDUZIR a conversa (tom, o que perguntar, objetivo)
 };
 
 /** Gera uma resposta da IA baseada no texto do comentário (usa o agente do estoque). */
-async function aiReplyForComment(commentText: string): Promise<string | null> {
+async function aiReplyForComment(commentText: string, instruction?: string): Promise<string | null> {
   try {
     const { runAgentV2Turn } = await import("./agentV2");
+    const guia = instruction?.trim()
+      ? `\nComo conduzir a conversa (siga à risca): ${instruction.trim()}`
+      : ` Não invente informação; se ele perguntou de um carro específico, diga que pode ajudar e peça o que ele procura.`;
     const prompt = `Um seguidor comentou no nosso Instagram: "${commentText}".\n` +
       `Responda em 1 a 2 frases, em português do Brasil, simpático e natural, ` +
-      `tratando do que ele disse e convidando a continuar a conversa aqui no direct. ` +
-      `Não invente informação; se ele perguntou de um carro específico, diga que pode ajudar e peça o que ele procura.`;
+      `tratando do que ele disse e convidando a continuar a conversa aqui no direct.${guia}`;
     const out: any = await runAgentV2Turn({ sessionId: `ig_comment_${Date.now()}`, history: [], message: prompt });
     const reply = (out?.reply || (Array.isArray(out?.messages) ? out.messages[0] : "") || "").toString().trim();
     return reply || null;
@@ -117,7 +120,7 @@ export async function handleInstagramComment(value: any, igAccountId?: string): 
     // DM: IA gera conforme o comentário (se useAi) ou usa o texto fixo.
     let dm = rule.dmText?.trim() || "";
     if (rule.useAi) {
-      const ai = await aiReplyForComment(text);
+      const ai = await aiReplyForComment(text, rule.aiInstruction);
       if (ai) dm = ai;
     }
     if (dm) {
@@ -147,4 +150,12 @@ export async function setInstagramCommentStatus(id: number, status: string): Pro
   const db = await getDb();
   if (!db) return;
   await db.update(instagramComments).set({ status }).where(eq(instagramComments.id, id));
+}
+
+/** Busca um comentário pelo id interno (pra ações manuais: responder/DM/esconder). */
+export async function getInstagramCommentById(id: number) {
+  const db = await getDb();
+  if (!db) return null;
+  const rows = await db.select().from(instagramComments).where(eq(instagramComments.id, id)).limit(1);
+  return rows[0] || null;
 }

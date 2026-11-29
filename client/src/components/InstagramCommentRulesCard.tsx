@@ -15,6 +15,7 @@ type Rule = {
   publicReply?: string;
   dmText?: string;
   useAi?: boolean;
+  aiInstruction?: string;
 };
 
 /** Regras de automação de COMENTÁRIOS do Instagram (comentário → resposta/DM). */
@@ -80,7 +81,12 @@ export default function InstagramCommentRulesCard() {
               </div>
             )}
             {rule.useAi && (
-              <p className="text-[11px] text-muted-foreground">A IA vai ler o comentário e escrever a DM sozinha, usando o conhecimento do estoque. (O texto fixo é ignorado.)</p>
+              <div className="space-y-1.5">
+                <Label className="text-xs">Como a IA deve conduzir a conversa (opcional)</Label>
+                <Textarea value={rule.aiInstruction || ""} onChange={(e) => upd(i, { aiInstruction: e.target.value })} rows={2}
+                  placeholder="Ex: Seja breve e simpático, pergunte o modelo de interesse e se tem carro na troca, e convide pra visitar a loja." />
+                <p className="text-[11px] text-muted-foreground">A IA lê o comentário e escreve a DM sozinha (usando o estoque), seguindo esta orientação. O texto fixo é ignorado.</p>
+              </div>
             )}
           </div>
         ))}
