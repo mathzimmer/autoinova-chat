@@ -66,12 +66,21 @@ async function sendDueScheduledMessages(): Promise<void> {
         continue;
       }
 
-      const expired = conv.channel === "whatsapp" && isWindowExpired(conv as any);
+      const usesOfficial24hWindow = conv.channel === "whatsapp" || conv.channel === "zernio";
+      const expired = usesOfficial24hWindow && isWindowExpired(conv as any);
 
       if (expired && sm.fallbackTemplateName) {
-        // Janela expirada → envia template aprovado como fallback
-        const { sendWhatsAppTemplate } = await import("./whatsappTemplates");
-        const result = await sendWhatsAppTemplate(conv.phone, sm.fallbackTemplateName);
+        // Janela expirada → envia template aprovado pela instância/WABA da conversa
+        const { sendWhatsAppTemplate, resolveTemplateCreds } = await import("./whatsappTemplates");
+        const creds = await resolveTemplateCreds((conv as any).instanceName ?? null);
+        const result = await sendWhatsAppTemplate(
+          conv.phone,
+          sm.fallbackTemplateName,
+          [],
+          "pt_BR",
+          undefined,
+          { phoneNumberId: creds.phoneNumberId, token: creds.token },
+        );
         if (result.success) {
           const msg = await createMessage({
             conversationId: sm.conversationId,
@@ -95,9 +104,27 @@ async function sendDueScheduledMessages(): Promise<void> {
         continue;
       }
 
-      // Janela aberta → envia texto normal
-      const { sendTextMessage } = await import("./whatsapp");
-      const result = await sendTextMessage(conv.phone, sm.content);
+      // Janela aberta → envia texto pelo canal/instância REAL da conversa (Oficial/Coexistência/Zernio/Evolution/IG/Matriz)
+      let result: { success?: boolean; messageId?: string; error?: string } = { success: false, error: "Canal não suportado" };
+      if (conv.channel === "instagram" || conv.channel === "facebook") {
+        const meta = (conv.metadata as any) || {};
+        const platformUserId = conv.platformUserId || meta.platformUserId || conv.phone;
+        if (conv.channel === "instagram" && (conv as any).instanceName) {
+          const { sendInstagramDM } = await import("./instagramFacebook");
+          result = await sendInstagramDM((conv as any).instanceName, platformUserId, sm.content);
+        } else {
+          const { sendPlatformMessage } = await import("./instagramFacebook");
+          result = await sendPlatformMessage(conv.channel, platformUserId, sm.content);
+        }
+      } else {
+        const { resolveChannelSender } = await import("./channelAdapter");
+        const sender = await resolveChannelSender(conv.id);
+        const sent = await sender.text(sm.content);
+        result = typeof sent === "object" && sent !== null
+          ? { success: sent.success !== false, messageId: sent.messageId || sent.key?.id, error: sent.error }
+          : { success: true };
+      }
+
       if (result.success) {
         const msg = await createMessage({
           conversationId: sm.conversationId,
@@ -110,7 +137,7 @@ async function sendDueScheduledMessages(): Promise<void> {
         });
         emitNewMessage(sm.conversationId, msg);
         await db.update(scheduledMessages).set({ status: "sent", sentAt: new Date() }).where(eq(scheduledMessages.id, sm.id));
-        console.log(`[Scheduler] Mensagem agendada #${sm.id} enviada (conversa ${sm.conversationId})`);
+        console.log(`[Scheduler] Mensagem agendada #${sm.id} enviada via ${conv.channel}:${(conv as any).instanceName || "matriz"} (conversa ${sm.conversationId})`);
       } else {
         await failScheduled(sm, result.error || "Falha no envio");
       }

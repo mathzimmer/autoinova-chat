@@ -6,12 +6,17 @@ import { currentTeamMember } from "./_helpers";
 export const whatsappNumberRouter = router({
   // Lista números oficiais adicionais como "instâncias" (abas no inbox)
   listInstances: protectedProcedure.query(async ({ ctx }) => {
-    // Vendedor não vê os números oficiais (só a instância dele)
     const member = await currentTeamMember(ctx);
-    if (member && member.cargo === "vendedor") return [];
     const { listWhatsappNumbers } = await import("../whatsappMultiNumber");
     const rows = await listWhatsappNumbers();
-    return (rows || []).map((r: any) => ({
+    let filtered = rows || [];
+    // Vendedor vê APENAS os números oficiais/coexistência atribuídos a ele
+    if (member && member.cargo === "vendedor") {
+      const { allowedInboxSourcesForMember } = await import("../db");
+      const allowed = await allowedInboxSourcesForMember(member.id);
+      filtered = filtered.filter((r: any) => allowed.includes(`official:${r.phoneNumberId}`));
+    }
+    return filtered.map((r: any) => ({
       id: r.id,
       instanceName: `official:${r.phoneNumberId}`,
       phoneNumberId: r.phoneNumberId,
@@ -20,7 +25,8 @@ export const whatsappNumberRouter = router({
       status: r.isActive ? "connected" : "disconnected",
       receiving: !!r.isActive,       // recebimento (assinatura da WABA) ligado?
       wabaId: r.wabaId || null,
-      mode: r.mode || "normal",      // 'normal' | 'meta_agent'
+      mode: r.mode || "normal",      // 'normal' | 'meta_agent' | 'agent_v2'
+      assignedUserId: r.assignedUserId || null,
       channel: "whatsapp" as const,
     }));
   }),
@@ -68,7 +74,9 @@ export const whatsappNumberRouter = router({
       wabaId: z.string().optional(),
       mode: z.enum(["normal", "meta_agent", "agent_v2"]).optional(),
     }))
-    .mutation(async ({ input }) => {
+    .mutation(async ({ ctx, input }) => {
+      const member = await currentTeamMember(ctx);
+      if (member && member.cargo === "vendedor") throw new Error("Apenas administradores");
       const { createWhatsappNumber } = await import("../whatsappMultiNumber");
       return createWhatsappNumber(input);
     }),
@@ -91,16 +99,27 @@ export const whatsappNumberRouter = router({
 
   // Renomear (apelido de exibição) — não muda credenciais, só o nome na tela.
   updateInstance: protectedProcedure
-    .input(z.object({ id: z.number(), displayName: z.string().min(1).max(120) }))
-    .mutation(async ({ input }) => {
+    .input(z.object({
+      id: z.number(),
+      displayName: z.string().min(1).max(120).optional(),
+      assignedUserId: z.number().nullable().optional(),
+    }))
+    .mutation(async ({ ctx, input }) => {
+      const member = await currentTeamMember(ctx);
+      if (member && member.cargo === "vendedor") throw new Error("Apenas administradores");
       const { updateWhatsappNumber } = await import("../whatsappMultiNumber");
-      await updateWhatsappNumber(input.id, { displayName: input.displayName.trim() });
+      const patch: any = {};
+      if (input.displayName !== undefined) patch.displayName = input.displayName.trim();
+      if (input.assignedUserId !== undefined) patch.assignedUserId = input.assignedUserId;
+      await updateWhatsappNumber(input.id, patch);
       return { success: true };
     }),
 
   deleteInstance: protectedProcedure
     .input(z.object({ id: z.number() }))
-    .mutation(async ({ input }) => {
+    .mutation(async ({ ctx, input }) => {
+      const member = await currentTeamMember(ctx);
+      if (member && member.cargo === "vendedor") throw new Error("Apenas administradores");
       const { deleteWhatsappNumber } = await import("../whatsappMultiNumber");
       await deleteWhatsappNumber(input.id);
       return { success: true };
@@ -114,7 +133,9 @@ export const whatsappNumberRouter = router({
       to: z.string().optional(),          // telefone do cliente (obrigatório p/ take/release)
       targetRole: z.literal("ai_agent").optional(),
     }))
-    .mutation(async ({ input }) => {
+    .mutation(async ({ ctx, input }) => {
+      const member = await currentTeamMember(ctx);
+      if (member && member.cargo === "vendedor") throw new Error("Apenas administradores");
       const { metaThreadControl } = await import("../metaAgent");
       const r = await metaThreadControl(input.phoneNumberId, input.action, { to: input.to, targetRole: input.targetRole });
       if (!r.ok) throw new Error(r.error || "Falha no thread control");

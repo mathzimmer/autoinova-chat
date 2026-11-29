@@ -67,6 +67,30 @@ export async function resolveChannelSender(conversationId: number): Promise<Chan
     };
   }
 
+  // ── 3b. Instagram / Facebook (nunca cair no fallback WhatsApp Matriz) ──
+  if ((channel === "instagram" || channel === "facebook")) {
+    const platformUserId = conversation.platformUserId || meta.platformUserId || phone;
+    return {
+      text: async (b) => {
+        if (channel === "instagram" && instanceName) {
+          const { sendInstagramDM } = await import("./instagramFacebook");
+          return sendInstagramDM(instanceName, platformUserId, b);
+        }
+        const { sendPlatformMessage } = await import("./instagramFacebook");
+        return sendPlatformMessage(channel, platformUserId, b);
+      },
+      image: async (url, caption) => {
+        const txt = caption ? `${caption}\n${url}` : url;
+        if (channel === "instagram" && instanceName) {
+          const { sendInstagramDM } = await import("./instagramFacebook");
+          return sendInstagramDM(instanceName, platformUserId, txt);
+        }
+        const { sendPlatformMessage } = await import("./instagramFacebook");
+        return sendPlatformMessage(channel, platformUserId, txt);
+      },
+    };
+  }
+
   // ── 4. Matriz Oficial (WhatsApp padrão) — só se a Matriz estiver ATIVA ──
   // Sem instância própria + Matriz desativada = não usar o número padrão do .env.
   const { isMatrizActive } = await import("./matrizConfig");

@@ -10,12 +10,14 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { MessageSquare, LayoutDashboard, Car, Users, LogOut, Bot, Loader2, Settings, UsersRound, Brain, Megaphone, Send, Key, Sun, Moon, GitBranch, Power, BotOff, Cpu, UserCheck, LifeBuoy, BookUser, Smartphone, Inbox, TrendingUp, Trophy, Building2, GraduationCap, ShieldCheck } from "lucide-react";
+import { MessageSquare, LayoutDashboard, Car, Users, LogOut, Bot, Loader2, Settings, UsersRound, Brain, Megaphone, Send, Key, Sun, Moon, GitBranch, Power, BotOff, Cpu, UserCheck, LifeBuoy, BookUser, Smartphone, Inbox, TrendingUp, Trophy, Building2, GraduationCap, ShieldCheck, Bell, CheckCheck } from "lucide-react";
 import { useTheme } from "@/contexts/ThemeContext";
 import { useLocation } from "wouter";
 import { trpc } from "@/lib/trpc";
 import { useState, useEffect } from "react";
 import { toast } from "sonner";
+import { useSocket } from "@/hooks/useSocket";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 
 type NavItem = {
   icon: typeof MessageSquare;
@@ -122,6 +124,48 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isTeamMember]);
 
+  // ── Central de Notificações (Lembretes, SLA Coexistência, Handoff, Falhas) ──
+  const [notifOpen, setNotifOpen] = useState(false);
+  const unreadNotifQuery = trpc.notification.unreadCount.useQuery(undefined, {
+    enabled: !!user,
+    refetchInterval: 30_000,
+  });
+  const notifListQuery = trpc.notification.list.useQuery(
+    { unreadOnly: false },
+    { enabled: !!user && notifOpen },
+  );
+  const markNotifRead = trpc.notification.markRead.useMutation({
+    onSuccess: () => {
+      unreadNotifQuery.refetch();
+      notifListQuery.refetch();
+    },
+  });
+  const markAllNotifRead = trpc.notification.markAllRead.useMutation({
+    onSuccess: () => {
+      unreadNotifQuery.refetch();
+      notifListQuery.refetch();
+    },
+  });
+  const { socket: appSocket } = useSocket();
+  useEffect(() => {
+    if (!appSocket || !user) return;
+    const onNewNotif = (notif: any) => {
+      unreadNotifQuery.refetch();
+      if (notifOpen) notifListQuery.refetch();
+      if (notif?.title) {
+        toast.info(notif.title, {
+          description: notif.message || undefined,
+          action: notif.conversationId
+            ? { label: "Abrir", onClick: () => setLocation(`/inbox?conv=${notif.conversationId}`) }
+            : undefined,
+        });
+      }
+    };
+    appSocket.on("new_notification", onNewNotif);
+    return () => { appSocket.off("new_notification", onNewNotif); };
+  }, [appSocket, user, notifOpen]);
+  const unreadNotifCount = Number(unreadNotifQuery.data || 0);
+
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-background">
@@ -171,14 +215,14 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   return (
     <div className="flex h-screen overflow-hidden bg-background">
       {/* Compact Sidebar */}
-      <nav className="w-16 shrink-0 flex flex-col items-center py-4 bg-sidebar border-r border-border">
+      <nav className="w-16 shrink-0 flex flex-col items-center py-3 bg-sidebar border-r border-border h-full">
         {/* Logo */}
-        <div className="h-10 w-10 rounded-xl bg-primary/10 flex items-center justify-center mb-6">
+        <div className="h-10 w-10 shrink-0 rounded-xl bg-primary/10 flex items-center justify-center mb-4">
           <Bot className="h-5 w-5 text-primary" />
         </div>
 
-        {/* Nav Items */}
-        <div className="flex-1 flex flex-col gap-1">
+        {/* Nav Items (scrollável para nunca cortar em notebooks 768p–1080p) */}
+        <div className="flex-1 min-h-0 overflow-y-auto flex flex-col items-center gap-1 w-full px-2" style={{ scrollbarWidth: "none" }}>
           {visibleNavItems.map((item) => {
             const isActive = location === item.path;
             return (
@@ -186,7 +230,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                 <TooltipTrigger asChild>
                   <button
                     onClick={() => setLocation(item.path)}
-                    className={`h-10 w-10 rounded-lg flex items-center justify-center transition-all ${
+                    className={`h-10 w-10 shrink-0 rounded-lg flex items-center justify-center transition-all ${
                       isActive
                         ? "bg-primary text-primary-foreground"
                         : "text-muted-foreground hover:text-foreground hover:bg-accent"
@@ -202,6 +246,70 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
             );
           })}
         </div>
+
+        {/* Footer controls */}
+        <div className="shrink-0 flex flex-col items-center gap-1.5 pt-2 mt-2 border-t border-border/60 w-full">
+          {/* Sino de Notificações (Lembretes, Handoff, SLA Coexistência) */}
+          <Popover open={notifOpen} onOpenChange={setNotifOpen}>
+            <PopoverTrigger asChild>
+              <button
+                className="h-10 w-10 rounded-lg flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-accent transition-colors relative"
+                title="Notificações e Lembretes"
+              >
+                <Bell className="h-5 w-5" />
+                {unreadNotifCount > 0 && (
+                  <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-red-500 text-white text-[10px] font-bold flex items-center justify-center">
+                    {unreadNotifCount > 99 ? "99+" : unreadNotifCount}
+                  </span>
+                )}
+              </button>
+            </PopoverTrigger>
+            <PopoverContent side="right" align="end" className="w-80 p-0">
+              <div className="flex items-center justify-between px-3 py-2.5 border-b border-border">
+                <p className="text-sm font-semibold">Notificações</p>
+                {unreadNotifCount > 0 && (
+                  <button
+                    onClick={() => markAllNotifRead.mutate()}
+                    className="text-xs text-primary hover:underline flex items-center gap-1"
+                  >
+                    <CheckCheck className="h-3.5 w-3.5" /> Marcar lidas
+                  </button>
+                )}
+              </div>
+              <div className="max-h-80 overflow-y-auto divide-y divide-border/60">
+                {(notifListQuery.data || []).length === 0 ? (
+                  <p className="text-xs text-muted-foreground text-center py-8">
+                    Nenhuma notificação por enquanto.
+                  </p>
+                ) : (
+                  (notifListQuery.data || []).map((n: any) => (
+                    <button
+                      key={n.id}
+                      onClick={() => {
+                        if (!n.read) markNotifRead.mutate({ id: n.id });
+                        setNotifOpen(false);
+                        if (n.conversationId) setLocation(`/inbox?conv=${n.conversationId}`);
+                      }}
+                      className={`w-full text-left px-3 py-2.5 hover:bg-accent/60 transition-colors ${!n.read ? "bg-primary/5" : ""}`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="text-xs font-semibold text-foreground leading-snug">{n.title}</p>
+                        {!n.read && <span className="h-2 w-2 rounded-full bg-primary shrink-0 mt-1" />}
+                      </div>
+                      {n.message && (
+                        <p className="text-[11px] text-muted-foreground mt-0.5 line-clamp-2">{n.message}</p>
+                      )}
+                      {n.createdAt && (
+                        <p className="text-[10px] text-muted-foreground/70 mt-1">
+                          {new Date(n.createdAt).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}
+                        </p>
+                      )}
+                    </button>
+                  ))
+                )}
+              </div>
+            </PopoverContent>
+          </Popover>
 
         {/* Global AI/Flows Power Button - Admin only */}
         {isAdmin && (
@@ -342,6 +450,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
+        </div>
       </nav>
 
       {/* Main Content */}

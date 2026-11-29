@@ -201,113 +201,167 @@ async function startServer() {
   // Webhook endpoint for WhatsApp Cloud API (outside tRPC for compatibility)
   app.post("/api/webhook/whatsapp", async (req, res) => {
     if (!requireMetaSignature(req, res)) return;
-    try {
-      const body = req.body;
-      // Handle WhatsApp Cloud API verification
-      if (req.query["hub.mode"] === "subscribe") {
-        const VERIFY_TOKEN = process.env.WHATSAPP_VERIFY_TOKEN || "autoinova_verify_token";
-        if (req.query["hub.verify_token"] === VERIFY_TOKEN) {
-          return res.status(200).send(req.query["hub.challenge"]);
-        }
-        return res.sendStatus(403);
+    const body = req.body;
+    // Handle WhatsApp Cloud API verification synchronously
+    if (req.query["hub.mode"] === "subscribe") {
+      const VERIFY_TOKEN = process.env.WHATSAPP_VERIFY_TOKEN || "autoinova_verify_token";
+      if (req.query["hub.verify_token"] === VERIFY_TOKEN) {
+        return res.status(200).send(req.query["hub.challenge"]);
       }
+      return res.sendStatus(403);
+    }
 
-      // ── Multi-número: se o phone_number_id for de um número oficial registrado,
-      // espelha no inbox unificado (channel whatsapp + instanceName) e roda a IA.
-      const phoneNumberId = body?.entry?.[0]?.changes?.[0]?.value?.metadata?.phone_number_id;
-      if (phoneNumberId) {
-        try {
-          const { getWhatsappNumberByPhoneNumberId } = await import("../whatsappMultiNumber");
-          const registered = await getWhatsappNumberByPhoneNumberId(phoneNumberId);
-          // Qualquer número oficial REGISTRADO e ativo é roteado para sua própria
-          // aba (inbox por número). Não depende mais de ser diferente do .env — assim
-          // um número em coexistência nunca "cai na Matriz" só por ser o padrão do .env.
-          if (registered && registered.isActive) {
-            // Número gerido pelo Meta Business Agent: o CRM só observa + trata handoff.
-            if ((registered as any).mode === "meta_agent") {
-              const { handleMetaAgentWebhook } = await import("../metaAgent");
-              await handleMetaAgentWebhook(body, phoneNumberId);
-              return res.sendStatus(200);
-            }
-            // Número de TESTE do agente novo (agentV2): responde pelo runtime isolado.
-            if ((registered as any).mode === "agent_v2") {
-              if (body?.entry?.[0]?.changes?.[0]?.value?.messages?.[0]) {
-                const { handleAgentV2Message } = await import("../agentV2Channel");
-                await handleAgentV2Message(body, phoneNumberId);
-                return res.sendStatus(200);
+    // Responde 200 imediatamente à Meta para evitar timeout/retries durante download S3/Whisper/LLM
+    res.sendStatus(200);
+
+    void (async () => {
+      try {
+        const entries: any[] = Array.isArray(body?.entry) ? body.entry : [];
+        for (const entry of entries) {
+          const changes: any[] = Array.isArray(entry?.changes) ? entry.changes : [];
+          for (const change of changes) {
+            const value = change?.value;
+            if (!value) continue;
+            const singleBody = { ...body, entry: [{ ...entry, changes: [change] }] };
+            const phoneNumberId = value?.metadata?.phone_number_id;
+
+            // ── Status updates (sent, delivered, read, failed) — roda para TODOS os números ──
+            const statuses = value?.statuses;
+            if (Array.isArray(statuses) && statuses.length > 0) {
+              const { emitMessageStatusUpdate, emitConversationUpdate } = await import("../socket");
+              for (const statusUpdate of statuses) {
+                const wamid = statusUpdate.id;
+                const status = statusUpdate.status;
+                const errorCode = statusUpdate.errors?.[0]?.code;
+                const errorTitle = statusUpdate.errors?.[0]?.title;
+                const errorMessage = statusUpdate.errors?.[0]?.message;
+
+                console.log(`[WhatsApp] Status update: ${wamid} -> ${status}${errorCode ? ` (error: ${errorCode} - ${errorTitle})` : ""}`);
+
+                if (wamid && status) {
+                  const validStatuses = ["sent", "delivered", "read", "failed"] as const;
+                  const mappedStatus = validStatuses.includes(status as any) ? status as typeof validStatuses[number] : null;
+                  if (mappedStatus) {
+                    const errorDetail = errorCode ? `${errorCode}: ${errorTitle || errorMessage || "Unknown error"}` : undefined;
+                    const updatedMsg = await updateMessageDeliveryStatus(wamid, mappedStatus, errorDetail);
+                    if (updatedMsg) {
+                      emitMessageStatusUpdate(updatedMsg.conversationId, {
+                        messageId: updatedMsg.id,
+                        externalId: wamid,
+                        status: mappedStatus,
+                        deliveryError: errorDetail || null,
+                      });
+                    }
+                    try { await handleCampaignDeliveryStatus(wamid, mappedStatus); } catch { /* non-critical */ }
+                    if (errorCode === 131047 || errorCode === "131047") {
+                      const msg = updatedMsg || await getMessageByExternalId(wamid);
+                      if (msg) {
+                        await setWindowExpired(msg.conversationId, true);
+                        emitConversationUpdate(msg.conversationId, { windowExpired: 1 });
+                        console.log(`[WhatsApp] Window expired for conversation ${msg.conversationId} (error 131047)`);
+                      }
+                    }
+                  }
+                }
               }
             }
-            // COEXISTÊNCIA: mensagens enviadas pelo app WhatsApp Business chegam
-            // como "echoes" (campo smb_message_echoes) — espelha como saída no inbox.
-            if (Array.isArray(body?.entry?.[0]?.changes?.[0]?.value?.message_echoes)) {
-              const { handleOfficialEcho } = await import("../officialInstance");
-              await handleOfficialEcho(body, phoneNumberId);
-              return res.sendStatus(200);
+
+            // ── Multi-número oficial registrado (inclui coexistência e agent_v2) ──
+            let routedToRegistered = false;
+            if (phoneNumberId) {
+              try {
+                const { getWhatsappNumberByPhoneNumberId } = await import("../whatsappMultiNumber");
+                const registered = await getWhatsappNumberByPhoneNumberId(phoneNumberId);
+                if (registered && registered.isActive) {
+                  routedToRegistered = true;
+                  if ((registered as any).mode === "meta_agent") {
+                    const { handleMetaAgentWebhook } = await import("../metaAgent");
+                    await handleMetaAgentWebhook(singleBody, phoneNumberId);
+                    continue;
+                  }
+                  if (Array.isArray(value?.message_echoes) && value.message_echoes.length > 0) {
+                    const { handleOfficialEcho } = await import("../officialInstance");
+                    await handleOfficialEcho(singleBody, phoneNumberId);
+                  }
+                  if (Array.isArray(value?.messages) && value.messages.length > 0) {
+                    if ((registered as any).mode === "agent_v2") {
+                      const { handleAgentV2Message } = await import("../agentV2Channel");
+                      await handleAgentV2Message(singleBody, phoneNumberId);
+                    } else {
+                      const { handleOfficialMessage } = await import("../officialInstance");
+                      await handleOfficialMessage(singleBody, phoneNumberId);
+                    }
+                  }
+                  continue;
+                }
+              } catch (e) {
+                console.error("[Official] roteamento falhou:", e);
+                // Não vaza erro de número registrado para a Matriz (evita duplicação/conversas fantasmas)
+                if (routedToRegistered) continue;
+              }
             }
-            const { handleOfficialMessage } = await import("../officialInstance");
-            // status updates ainda seguem o fluxo padrão abaixo; mensagens vão para o handler oficial
-            if (body?.entry?.[0]?.changes?.[0]?.value?.messages?.[0]) {
-              await handleOfficialMessage(body, phoneNumberId);
-              return res.sendStatus(200);
+
+            // ── COEXISTÊNCIA (fallback: número não registrado / Matriz) ──
+            if (Array.isArray(value?.message_echoes) && value.message_echoes.length > 0 && phoneNumberId) {
+              try {
+                const { handleOfficialEcho } = await import("../officialInstance");
+                await handleOfficialEcho(singleBody, phoneNumberId);
+              } catch (e) { console.error("[Webhook] echo coexistência (fallback) falhou:", e); }
+              continue;
             }
-          }
-        } catch (e) {
-          console.error("[Official] roteamento falhou:", e);
-        }
-      }
 
-      // COEXISTÊNCIA (número não registrado / Matriz): echoes do app WhatsApp Business.
-      if (Array.isArray(body?.entry?.[0]?.changes?.[0]?.value?.message_echoes) && phoneNumberId) {
-        try {
-          const { handleOfficialEcho } = await import("../officialInstance");
-          await handleOfficialEcho(body, phoneNumberId);
-        } catch (e) { console.error("[Webhook] echo coexistência (fallback) falhou:", e); }
-        return res.sendStatus(200);
-      }
+            // ── Matriz (fallback quando não é número registrado) ──
+            const inboundMsgs: any[] = Array.isArray(value?.messages) ? value.messages : [];
+            if (inboundMsgs.length === 0) continue;
 
-      // Process incoming messages from WhatsApp Cloud API
-      if (body?.entry?.[0]?.changes?.[0]?.value?.messages?.[0]) {
-        // ── Matriz desativada? Se chegou aqui, o número NÃO é uma instância
-        // registrada (os registrados já foram roteados/retornados acima). Então
-        // ignora a mensagem em vez de criar uma conversa fantasma na Matriz.
-        const { isMatrizActive } = await import("../matrizConfig");
-        if (!(await isMatrizActive())) {
-          console.warn(`[Webhook] Matriz desativada; número ${phoneNumberId || "?"} não é instância registrada — mensagem ignorada (não roteada).`);
-          return res.sendStatus(200);
-        }
-
-        const msg = body.entry[0].changes[0].value.messages[0];
-        const contact = body.entry[0].changes[0].value.contacts?.[0];
-        const phone = msg.from;
-        const name = contact?.profile?.name || "Cliente";
-        const whatsappMessageId = msg.id;
-
-        let content = "";
-        let messageType: "text" | "audio" | "image" | "document" = "text";
-        let mediaUrl: string | undefined;
-        let mediaMimeType: string | undefined;
-
-        if (msg.type === "text") {
-          content = msg.text?.body || "";
-        } else if (msg.type === "audio") {
-          messageType = "audio";
-          const mediaId = msg.audio?.id;
-          mediaMimeType = msg.audio?.mime_type;
-          if (mediaId) {
-            // Download audio from WhatsApp and upload to S3
-            const s3Media = await processWhatsAppMedia(mediaId, "audio", mediaMimeType);
-            if (s3Media) {
-              mediaUrl = s3Media.url;
-              console.log(`[Webhook] Audio uploaded to S3: ${s3Media.url}`);
-            } else {
-              // Fallback: get direct WhatsApp URL for transcription
-              const directUrl = await getMediaUrl(mediaId);
-              mediaUrl = directUrl || undefined;
+            const { isMatrizActive } = await import("../matrizConfig");
+            if (!(await isMatrizActive())) {
+              console.warn(`[Webhook] Matriz desativada; número ${phoneNumberId || "?"} não é instância registrada — mensagem ignorada (não roteada).`);
+              continue;
             }
-          }
-          content = "[Mensagem de áudio]";
-        } else if (msg.type === "image") {
-          messageType = "image";
+
+            const { claimExternalIdInFlight, releaseExternalIdInFlight } = await import("../coexistence");
+            const contacts: any[] = Array.isArray(value?.contacts) ? value.contacts : [];
+
+            for (const msg of inboundMsgs) {
+              const whatsappMessageId = msg.id;
+              if (whatsappMessageId) {
+                if (!claimExternalIdInFlight(whatsappMessageId)) continue;
+                const existingMsg = await getMessageByExternalId(whatsappMessageId).catch(() => null);
+                if (existingMsg) {
+                  releaseExternalIdInFlight(whatsappMessageId);
+                  continue;
+                }
+              }
+              try {
+                const contact = contacts.find((c: any) => c?.wa_id === msg.from) || contacts[0];
+                const phone = msg.from;
+                const name = contact?.profile?.name || "Cliente";
+
+                let content = "";
+                let messageType: "text" | "audio" | "image" | "document" = "text";
+                let mediaUrl: string | undefined;
+                let mediaMimeType: string | undefined;
+
+                if (msg.type === "text") {
+                  content = msg.text?.body || "";
+                } else if (msg.type === "audio") {
+                  messageType = "audio";
+                  const mediaId = msg.audio?.id;
+                  mediaMimeType = msg.audio?.mime_type;
+                  if (mediaId) {
+                    const s3Media = await processWhatsAppMedia(mediaId, "audio", mediaMimeType);
+                    if (s3Media) {
+                      mediaUrl = s3Media.url;
+                      console.log(`[Webhook] Audio uploaded to S3: ${s3Media.url}`);
+                    } else {
+                      const directUrl = await getMediaUrl(mediaId);
+                      mediaUrl = directUrl || undefined;
+                    }
+                  }
+                  content = "[Mensagem de áudio]";
+                } else if (msg.type === "image") {
+                  messageType = "image";
           const mediaId = msg.image?.id;
           mediaMimeType = msg.image?.mime_type;
           const caption = msg.image?.caption || "";
@@ -366,7 +420,7 @@ async function startServer() {
           const existing = await getMessageByExternalId(whatsappMessageId);
           if (existing) {
             console.log(`[Webhook] Duplicate message detected (externalId: ${whatsappMessageId}), skipping`);
-            return res.sendStatus(200);
+            continue;
           }
         }
 
@@ -413,41 +467,10 @@ async function startServer() {
             // Non-critical, don't fail the webhook
           }
 
-          // Check if this is a response to a campaign dispatch
+          // Check if this is a response to a campaign dispatch (usa helper unificado com startFlowManually real)
           try {
-            const campaignResult = await handleCampaignResponse(phone);
-            if (campaignResult) {
-              console.log(`[Campaign] Resposta detectada de ${phone} para campanha ${campaignResult.campaignId}`);
-              // Apply conversation tag if set
-              if (campaignResult.conversationTag) {
-                const conv = await getConversationByPhone(phone);
-                if (conv) {
-                  const existingMeta = (conv.metadata as any) || {};
-                  const tags = existingMeta.tags || [];
-                  if (!tags.includes(campaignResult.conversationTag)) {
-                    tags.push(campaignResult.conversationTag);
-                  }
-                  await updateConversation(conv.id, { metadata: { ...existingMeta, tags, campaignId: campaignResult.campaignId } });
-                }
-              }
-              // Trigger response flow if configured
-              if (campaignResult.responseFlowId && result.conversationId) {
-                try {
-                  const { processFlowMessage } = await import("../flowEngine");
-                  // Start the response flow for this conversation
-                  const { createFlowSession } = await import("../db");
-                  await createFlowSession({
-                    conversationId: result.conversationId,
-                    flowId: campaignResult.responseFlowId,
-                    status: "active",
-                    context: { source: "campaign", campaignId: campaignResult.campaignId },
-                  });
-                  console.log(`[Campaign] Fluxo ${campaignResult.responseFlowId} acionado para conversa ${result.conversationId}`);
-                } catch (flowErr) {
-                  console.error(`[Campaign] Erro ao acionar fluxo:`, flowErr);
-                }
-              }
-            }
+            const { applyCampaignResponseToConversation } = await import("../campaignService");
+            await applyCampaignResponseToConversation(result.conversationId, phone);
           } catch (campErr) {
             // Non-critical
           }
@@ -483,54 +506,16 @@ async function startServer() {
             }
           }
         }
-      }
-
-      // Handle status updates (delivered, read, failed, etc.)
-      const statuses = body?.entry?.[0]?.changes?.[0]?.value?.statuses;
-      if (statuses && Array.isArray(statuses)) {
-        for (const statusUpdate of statuses) {
-          const wamid = statusUpdate.id;
-          const status = statusUpdate.status; // sent, delivered, read, failed
-          const errorCode = statusUpdate.errors?.[0]?.code;
-          const errorTitle = statusUpdate.errors?.[0]?.title;
-          const errorMessage = statusUpdate.errors?.[0]?.message;
-          
-          console.log(`[WhatsApp] Status update: ${wamid} -> ${status}${errorCode ? ` (error: ${errorCode} - ${errorTitle})` : ''}`);
-          
-          if (wamid && status) {
-            const validStatuses = ['sent', 'delivered', 'read', 'failed'] as const;
-            const mappedStatus = validStatuses.includes(status as any) ? status as typeof validStatuses[number] : null;
-            
-            if (mappedStatus) {
-              const errorDetail = errorCode ? `${errorCode}: ${errorTitle || errorMessage || 'Unknown error'}` : undefined;
-              await updateMessageDeliveryStatus(wamid, mappedStatus, errorDetail);
-              
-              // Also track campaign dispatch delivery status
-              try {
-                await handleCampaignDeliveryStatus(wamid, mappedStatus);
-              } catch (e) {
-                // Non-critical
+              } finally {
+                releaseExternalIdInFlight(whatsappMessageId);
               }
-              
-              // If error 131047, mark conversation window as expired
-              if (errorCode === 131047 || errorCode === '131047') {
-                // Find the message to get conversationId
-                const msg = await getMessageByExternalId(wamid);
-                if (msg) {
-                  await setWindowExpired(msg.conversationId, true);
-                  console.log(`[WhatsApp] Window expired for conversation ${msg.conversationId} (error 131047)`);
-                }
-              }
-            }
-          }
-        }
+            } // end for (msg of inboundMsgs)
+          } // end for (change of changes)
+        } // end for (entry of entries)
+      } catch (error) {
+        console.error("[Webhook] Async processing error:", error);
       }
-
-      res.sendStatus(200);
-    } catch (error) {
-      console.error("[Webhook] Error:", error);
-      res.sendStatus(200); // Always return 200 to WhatsApp
-    }
+    })();
   });
 
   // ── Estoque para o Meta Business Agent (conector) ──
@@ -725,6 +710,11 @@ async function startServer() {
   // mid + accountId (sem parâmetro de URL livre → sem risco de SSRF).
   app.get("/api/zernio/media", async (req, res) => {
     try {
+      // Exige sessão autenticada do CRM (evita vazamento de mídia privada de clientes)
+      const { sdk } = await import("./sdk");
+      const user = await sdk.authenticateRequest(req as any).catch(() => null);
+      if (!user) return res.sendStatus(401);
+
       const mid = String(req.query.mid || "");
       const accountId = String(req.query.accountId || "");
       if (!/^[A-Za-z0-9_-]+$/.test(mid) || !/^[A-Za-z0-9_-]+$/.test(accountId)) return res.sendStatus(400);
@@ -930,7 +920,12 @@ async function startServer() {
           timestamp: m.timestamp,
         });
         // Só emite se for mensagem nova (não o eco de algo que já enviamos pelo CRM)
-        if (result && !result.isDuplicate) emitNewMessage(result.conversationId, result.message);
+        if (result && !result.isDuplicate) {
+          emitNewMessage(result.conversationId, result.message);
+          // COEXISTÊNCIA Zernio: vendedor respondeu pelo celular → pausa IA, fluxo e debounce
+          const { pauseAutomationOnHumanReply } = await import("../coexistence");
+          await pauseAutomationOnHumanReply(result.conversationId, { source: "echo_zernio" });
+        }
         return;
       }
 
@@ -941,7 +936,16 @@ async function startServer() {
         const status = event === "message.delivered" ? "delivered" : event === "message.read" ? "read" : "failed";
         const errDetail = payload.error ? `${payload.error.code || ""}: ${payload.error.title || payload.error.message || ""}` : undefined;
         if (externalId) {
-          await updateMessageDeliveryStatus(String(externalId), status as any, errDetail).catch(() => {});
+          const updated = await updateMessageDeliveryStatus(String(externalId), status as any, errDetail).catch(() => null);
+          if (updated) {
+            const { emitMessageStatusUpdate } = await import("../socket");
+            emitMessageStatusUpdate(updated.conversationId, {
+              messageId: updated.id,
+              externalId: String(externalId),
+              status,
+              deliveryError: errDetail || null,
+            });
+          }
         }
         return;
       }
@@ -1155,8 +1159,9 @@ async function startServer() {
                 senderType: "agent", senderName: "Atendente (app)", messageType: echoType, metadata: meta,
               } as any);
               if (mid && em) { try { await updateMessageExternalId(em.id, mid); } catch { /* noop */ } }
-              // Resposta pelo app = atendimento humano assumiu → pausa a IA nessa conversa.
-              await updateConversation(conv.id, { lastMessageAt: Date.now(), aiActive: false } as any).catch(() => {});
+              // Resposta pelo app = atendimento humano assumiu → pausa IA, fluxo e debounce.
+              const { pauseAutomationOnHumanReply } = await import("../coexistence");
+              await pauseAutomationOnHumanReply(conv.id, { source: "echo_instagram" }).catch(() => {});
               try { const { emitNewMessage } = await import("../socket"); emitNewMessage(conv.id, em); } catch { /* noop */ }
             } catch (e) {
               console.error(`[${channel}] echo mirror falhou:`, e);
@@ -1257,6 +1262,7 @@ async function startServer() {
           // Find or create conversation by platformUserId
           let conversation = await getConversationByPlatformUserId(senderId, channel);
           if (!conversation) {
+            const nowTs = Date.now();
             conversation = await createConversation({
               phone: `${channel}_${senderId}`, // Use platform prefix + ID as phone placeholder
               contactName,
@@ -1266,7 +1272,8 @@ async function startServer() {
               platformUserId: senderId,
               status: "open",
               aiActive: await getConnectionAiAuto(`meta:${channel}`), // IA automática só se o canal estiver marcado
-              lastMessageAt: Date.now(),
+              lastMessageAt: nowTs,
+              lastCustomerMessageAt: nowTs,
             });
             console.log(`[${channel}] New conversation created for ${contactName} (${senderId})`);
           } else if (contactPhoto && !conversation.contactPhoto) {
@@ -1284,6 +1291,7 @@ async function startServer() {
               aiActive: await getConnectionAiAuto(`meta:${channel}`), // respeita o padrão da conexão ao reabrir
               assignedTo: null,
               lastMessageAt: Date.now(),
+              lastCustomerMessageAt: Date.now(),
             }) || conversation;
           }
 
@@ -1304,9 +1312,11 @@ async function startServer() {
 
           emitNewMessage(conversation.id, customerMsg);
 
-          // Update conversation metadata
+          // Update conversation metadata (incluindo lastCustomerMessageAt para qualificação e SLA)
+          const nowMsgTs = Date.now();
           await updateConversation(conversation.id, {
-            lastMessageAt: Date.now(),
+            lastMessageAt: nowMsgTs,
+            lastCustomerMessageAt: nowMsgTs,
             contactName: contactName !== "Cliente" ? contactName : conversation.contactName,
           });
 

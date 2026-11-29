@@ -5,7 +5,7 @@
  * URL: https://autoconf-prod.s3.sa-east-1.amazonaws.com/carros-na-serra/642av2OVG5XVCHO5GK8IvGGM5Pqo1JwOYe8swwXv.json
  */
 import axios from "axios";
-import { eq, notInArray } from "drizzle-orm";
+import { and, eq, notInArray } from "drizzle-orm";
 import { vehicles, InsertVehicle } from "../drizzle/schema";
 import { getDb, getSetting } from "./db";
 import { canonicalizeFeatures, tagsFromRequest, labelsForTags } from "./vehicleFeatures";
@@ -228,13 +228,26 @@ async function syncStock(): Promise<SyncResult> {
       }
     }
 
-    // Mark vehicles not in external feed as unavailable
+    // Mark vehicles not in external feed as unavailable (com trava contra feed truncado)
     if (externalIds.length > 0) {
-      const deactivated = await db
-        .update(vehicles)
-        .set({ available: false })
-        .where(notInArray(vehicles.externalId!, externalIds));
-      result.deactivated = (deactivated as any)?.[0]?.affectedRows || 0;
+      const currentAvailRows = await db
+        .select({ id: vehicles.id })
+        .from(vehicles)
+        .where(eq(vehicles.available, true));
+      const currentAvailCount = currentAvailRows.length;
+      const ratio = currentAvailCount > 0 ? externalIds.length / currentAvailCount : 1;
+      if (currentAvailCount >= 10 && ratio < 0.5) {
+        console.error(
+          `[StockSync] ⚠️ TRAVA ANTI-TRUNCAMENTO: feed trouxe apenas ${externalIds.length} carros frente a ${currentAvailCount} disponíveis (${Math.round(ratio * 100)}%). Desativação em massa ABORTADA.`
+        );
+      } else {
+        const deactivated = await db
+          .update(vehicles)
+          .set({ available: false })
+          .where(and(eq(vehicles.available, true), notInArray(vehicles.externalId!, externalIds)))
+          .returning({ id: vehicles.id });
+        result.deactivated = deactivated.length;
+      }
     }
 
     result.duration = Date.now() - startTime;
@@ -376,10 +389,9 @@ async function getStockSummaryForAI(): Promise<string> {
   const db = await getDb();
   if (!db) return "Estoque indisponível no momento.";
 
-  const allVehicles = await db
-    .select()
-    .from(vehicles)
-    .where(eq(vehicles.available, true));
+  const stockCfg = await getStockAiConfig();
+  const rawVehicles = await selectVehiclesSafe(db, eq(vehicles.available, true));
+  const allVehicles = rawVehicles.filter((v) => passesStockCuration(v, stockCfg) && podeOfertar(v));
 
   if (allVehicles.length === 0) {
     return "Nenhum veículo disponível no estoque no momento.";
@@ -430,8 +442,8 @@ async function getVehicleByIdForAI(vehicleId: number): Promise<{ found: boolean;
   }
 
   const v = rows[0];
-  if (!v.available) {
-    return { found: false, text: `O veículo ${v.brand} ${v.model} ${v.year} (ID:${v.id}) não está mais disponível. Pode ter sido vendido recentemente.`, vehicle: v };
+  if (!v.available || !podeOfertar(v)) {
+    return { found: false, text: `O veículo ${v.brand} ${v.model} ${v.year} (ID:${v.id}) não está mais disponível (vendido ou reservado).`, vehicle: v };
   }
 
   const stockCfg = await getStockAiConfig();
@@ -657,6 +669,7 @@ async function searchVehiclesForAI(filters: {
         allVehicles = filtered;
       } else {
         console.log(`[StockSync] No results for model "${filters.model}" with keywords [${modelKeywords.join(", ")}]`);
+        allVehicles = [];
       }
     }
   }

@@ -59,7 +59,7 @@ function splitMessages(reply: string): string[] {
   return final.length ? final : [limpaParte(reply)].filter((s) => !ehVazioOuPontuacao(s));
 }
 
-// ── Memória por sessão (só na RAM; é simulador) ──────────────────────────────
+// ── Memória por sessão (RAM + persistência em conversation.metadata para sobreviver a deploys) ─
 type ListItem = { id: number; title: string; year?: number; color?: string; price?: number; auto?: boolean };
 type LeadData = {
   nome?: string; cidade?: string;
@@ -69,12 +69,89 @@ type LeadData = {
   finCpf?: string; finNascimento?: string; finParcela?: string; finEntrada?: string; finCpfRecusado?: boolean;
 };
 type ShownVehicle = { id: number; title: string; year?: number; km?: number; price?: number; cambio?: string; cor?: string };
-const SESSIONS = new Map<string, { shown: ShownVehicle[]; handedOff?: boolean; photosSent?: Record<number, number>; lastList?: ListItem[]; lead?: LeadData; currentTurn?: number; lastListTurn?: number }>();
-function sess(id: string) {
-  if (!SESSIONS.has(id)) SESSIONS.set(id, { shown: [] });
-  return SESSIONS.get(id)!;
+type AgentV2SessionState = {
+  shown: ShownVehicle[];
+  handedOff?: boolean;
+  photosSent?: Record<number, number>;
+  lastList?: ListItem[];
+  lead?: LeadData;
+  currentTurn?: number;
+  lastListTurn?: number;
+  touchedAt?: number;
+};
+const MAX_RAM_SESSIONS = 300;
+const RAM_SESSION_TTL_MS = 6 * 60 * 60 * 1000;
+const SESSIONS = new Map<string, AgentV2SessionState>();
+
+function pruneSessions() {
+  if (SESSIONS.size <= MAX_RAM_SESSIONS) return;
+  const now = Date.now();
+  for (const [k, v] of Array.from(SESSIONS.entries())) {
+    if (!v.touchedAt || now - v.touchedAt > RAM_SESSION_TTL_MS) SESSIONS.delete(k);
+  }
+  while (SESSIONS.size > MAX_RAM_SESSIONS) {
+    const oldestKey = SESSIONS.keys().next().value;
+    if (!oldestKey) break;
+    SESSIONS.delete(oldestKey);
+  }
+}
+
+function sess(id: string): AgentV2SessionState {
+  pruneSessions();
+  if (!SESSIONS.has(id)) SESSIONS.set(id, { shown: [], touchedAt: Date.now() });
+  const st = SESSIONS.get(id)!;
+  st.touchedAt = Date.now();
+  return st;
 }
 export function resetSession(id: string) { SESSIONS.delete(id); }
+
+async function hydrateSessionFromDb(sessionId: string): Promise<void> {
+  if (!/^\d+$/.test(sessionId) || SESSIONS.has(sessionId)) return;
+  try {
+    const { getConversationById } = await import("./db");
+    const conv = await getConversationById(Number(sessionId));
+    const saved = (conv?.metadata as any)?.agentV2State as AgentV2SessionState | undefined;
+    if (saved && typeof saved === "object") {
+      SESSIONS.set(sessionId, {
+        shown: Array.isArray(saved.shown) ? saved.shown.slice(-12) : [],
+        handedOff: !!saved.handedOff,
+        photosSent: saved.photosSent || {},
+        lastList: Array.isArray(saved.lastList) ? saved.lastList.slice(-12) : undefined,
+        lead: saved.lead || undefined,
+        currentTurn: saved.currentTurn || 0,
+        lastListTurn: saved.lastListTurn || 0,
+        touchedAt: Date.now(),
+      });
+    }
+  } catch { /* fallback memória vazia */ }
+}
+
+async function persistSessionToDb(sessionId: string): Promise<void> {
+  if (!/^\d+$/.test(sessionId)) return;
+  const st = SESSIONS.get(sessionId);
+  if (!st) return;
+  try {
+    const { getConversationById, updateConversation } = await import("./db");
+    const convId = Number(sessionId);
+    const conv = await getConversationById(convId);
+    if (!conv) return;
+    const prevMeta = ((conv.metadata as Record<string, unknown>) || {});
+    await updateConversation(convId, {
+      metadata: {
+        ...prevMeta,
+        agentV2State: {
+          shown: (st.shown || []).slice(-12),
+          handedOff: !!st.handedOff,
+          photosSent: st.photosSent || {},
+          lastList: (st.lastList || []).slice(-12),
+          lead: st.lead || undefined,
+          currentTurn: st.currentTurn || 0,
+          lastListTurn: st.lastListTurn || 0,
+        },
+      },
+    } as any);
+  } catch { /* best-effort */ }
+}
 
 /**
  * Define a lista atual (pra seleção "esse Ka 2017"). Se VÁRIAS buscas rodam no
@@ -231,27 +308,34 @@ interface LLMMsg { role: string; content: string | null; tool_calls?: any[]; too
 async function chatCompletion(params: { model: string; messages: LLMMsg[]; tools?: any[]; temperature?: number }) {
   const orKey = process.env.OPENROUTER_API_KEY;
 
-  // 1) Se houver chave OpenRouter → usa OpenRouter (Claude/Gemini/GPT via um endpoint).
+  // 1) Se houver chave OpenRouter → tenta OpenRouter com timeout; em falha (quota/5xx/rede) faz fallback pro CRM LLM.
   if (orKey) {
-    const body: any = { model: params.model, messages: params.messages, temperature: params.temperature ?? 0.5, max_tokens: 900 };
-    if (params.tools?.length) { body.tools = params.tools; body.tool_choice = "auto"; }
-    const resp = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": `Bearer ${orKey}`,
-        "HTTP-Referer": "https://autoinovacrm.com.br",
-        "X-Title": "Auto Inova AgentV2",
-      },
-      body: JSON.stringify(body),
-    });
-    if (!resp.ok) throw new Error(`OpenRouter ${resp.status}: ${(await resp.text()).slice(0, 300)}`);
-    const json: any = await resp.json();
-    return json.choices?.[0]?.message ?? { role: "assistant", content: "" };
+    try {
+      const body: any = { model: params.model, messages: params.messages, temperature: params.temperature ?? 0.5, max_tokens: 900 };
+      if (params.tools?.length) { body.tools = params.tools; body.tool_choice = "auto"; }
+      const resp = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${orKey}`,
+          "HTTP-Referer": "https://autoinovacrm.com.br",
+          "X-Title": "Auto Inova AgentV2",
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(45_000),
+      });
+      if (!resp.ok) {
+        const errTxt = (await resp.text()).slice(0, 300);
+        throw new Error(`OpenRouter ${resp.status}: ${errTxt}`);
+      }
+      const json: any = await resp.json();
+      return json.choices?.[0]?.message ?? { role: "assistant", content: "" };
+    } catch (orErr: any) {
+      console.error("[AgentV2] OpenRouter falhou, tentando fallback OpenAI/Forge:", orErr?.message || orErr);
+    }
   }
 
-  // 2) Sem OpenRouter → usa o MESMO caminho do CRM (OpenAI se houver chave,
-  //    senão o LLM nativo/Forge embutido). Assim o simulador já funciona hoje.
+  // 2) Fallback / sem OpenRouter → usa o caminho do CRM (OpenAI se houver chave, senão Forge).
   const { invokeAgentLLM } = await import("./openaiLLM");
   const result: any = await invokeAgentLLM({
     messages: params.messages as any,
@@ -813,7 +897,7 @@ async function execApresentar(sessionId: string, args: any, images: AgentImage[]
   const id = Number(args.veiculo_id);
   const v: any = await getVehicleById(id);
   if (!v) return `[INTERNO] ID ${id} não existe. Use um [ID:X] real da lista mostrada; NÃO diga ao cliente que vendeu.`;
-  if (v.available === false) return `O veículo ${v.brand} ${v.model} ${v.year} não está mais disponível (pode ter sido vendido).`;
+  if (v.available === false || !podeOfertar(v)) return `O veículo ${v.brand} ${v.model} ${v.year} não está mais disponível (vendido ou reservado).`;
   const title = v.title || `${v.brand} ${v.model} ${v.version || ""}`.trim();
   // TRAVA CENTRAL anti-reenvio: se já mandei foto desse carro e o cliente NÃO
   // pediu de novo, NÃO reapresenta (nem repete "gostou?"). Vale pra todos os
@@ -953,6 +1037,7 @@ export async function runAgentV2Turn(input: {
   const cfg = await getAgentV2Config();
   const businessInfo = await getBusinessInfo();
   const faq = await getFaq();
+  await hydrateSessionFromDb(input.sessionId);
   const s = sess(input.sessionId);
   s.currentTurn = (s.currentTurn || 0) + 1; // marca o turno (pra acumular lastList nas buscas deste turno)
 
@@ -1226,5 +1311,6 @@ export async function runAgentV2Turn(input: {
     }
   }
 
+  await persistSessionToDb(input.sessionId);
   return { reply, messages: splitMessages(reply), images, toolTrace, shownVehicles: sess(input.sessionId).shown, handoff: handoffInfo, lead: sess(input.sessionId).lead };
 }

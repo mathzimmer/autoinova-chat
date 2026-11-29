@@ -71,8 +71,8 @@ export async function getRescueStats() {
 
   const [totalR, last24hR, last7dR, respondedR, byAttemptR] = await Promise.all([
     db.select({ count: sql<number>`count(*)` }).from(rescueAttempts),
-    db.select({ count: sql<number>`count(*)` }).from(rescueAttempts).where(sql`${rescueAttempts.sentAt} >= FROM_UNIXTIME(${Math.floor(h24 / 1000)})`),
-    db.select({ count: sql<number>`count(*)` }).from(rescueAttempts).where(sql`${rescueAttempts.sentAt} >= FROM_UNIXTIME(${Math.floor(d7 / 1000)})`),
+    db.select({ count: sql<number>`count(*)` }).from(rescueAttempts).where(sql`${rescueAttempts.sentAt} >= to_timestamp(${Math.floor(h24 / 1000)})`),
+    db.select({ count: sql<number>`count(*)` }).from(rescueAttempts).where(sql`${rescueAttempts.sentAt} >= to_timestamp(${Math.floor(d7 / 1000)})`),
     db.select({ count: sql<number>`count(*)` }).from(rescueAttempts).where(eq(rescueAttempts.status, "responded")),
     db.select({
       attempt: rescueAttempts.attemptNumber,

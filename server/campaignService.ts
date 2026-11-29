@@ -31,126 +31,199 @@ import { isConfigured as isWhatsAppConfigured } from "./whatsapp";
 
 // ─── Execute a campaign run ─────────────────────────────────────────────────
 
+const runningCampaignIds = new Set<number>();
+
+function interpolateCampaignParam(param: string, contactName?: string | null): string {
+  const full = (contactName || "").trim() || "cliente";
+  const first = full.split(/\s+/)[0] || "cliente";
+  return param
+    .replace(/\{\{\s*nome_completo\s*\}\}|\{\s*nome_completo\s*\}/gi, full)
+    .replace(/\{\{\s*nome\s*\}\}|\{\s*nome\s*\}/gi, first);
+}
+
 export async function executeCampaign(campaignId: number): Promise<{
   sent: number;
   failed: number;
   total: number;
 }> {
+  if (runningCampaignIds.has(campaignId)) {
+    throw new Error("Esta campanha já está em execução no momento.");
+  }
+
   const campaign = await getCampaignById(campaignId);
   if (!campaign) throw new Error("Campanha não encontrada");
-
-  if (!isWhatsAppConfigured()) {
-    throw new Error("WhatsApp não configurado");
+  if (campaign.status === "running") {
+    throw new Error("Esta campanha já está marcada como em execução.");
   }
 
-  console.log(`[Campaign] Executando campanha "${campaign.name}" (ID: ${campaignId})`);
-
-  // Update status to running
-  await updateCampaign(campaignId, { status: "running" });
-
-  // Resolve contacts to send to
-  const contactList = await resolveContacts(campaign);
-
-  if (contactList.length === 0) {
-    await updateCampaign(campaignId, {
-      status: campaign.scheduleType === "recurring" ? "scheduled" : "completed",
-      lastRunAt: Date.now(),
-    });
-    return { sent: 0, failed: 0, total: 0 };
-  }
-
-  // Calculate run number
-  const stats = await getCampaignDispatchStats(campaignId);
-  const maxRunNumber = stats.total > 0 ? Math.ceil(stats.total / Math.max(contactList.length, 1)) : 0;
-  const runNumber = maxRunNumber + 1;
-
-  // Create dispatch records (all pending)
-  const dispatches = contactList.map(c => ({
-    campaignId,
-    contactId: c.id,
-    phone: c.phone,
-    contactName: c.name || null,
-    status: "pending" as const,
-    runNumber,
-  }));
-  await createCampaignDispatchesBatch(dispatches);
-
-  // Fetch created dispatches to get IDs
-  const db = await getDb();
-  if (!db) throw new Error("DB not available");
-
-  const { campaignDispatches } = await import("../drizzle/schema");
-  const createdDispatches = await db.select().from(campaignDispatches)
-    .where(and(
-      eq(campaignDispatches.campaignId, campaignId),
-      eq(campaignDispatches.runNumber, runNumber),
-    ));
-
-  let sent = 0;
-  let failed = 0;
-
-  // Resolve as credenciais do NÚMERO de envio escolhido (WABA/token/phone_number_id
-  // daquele número oficial). Null → número padrão do .env.
-  const creds = await resolveTemplateCreds((campaign as any).senderPhoneNumberId ?? null);
-  console.log(`[Campaign] Enviando pela origem: ${creds.source} (phone_number_id ${creds.phoneNumberId || "?"})`);
-
-  // Send templates one by one with rate limiting
-  for (const dispatch of createdDispatches) {
-    try {
-      const result = await sendWhatsAppTemplate(
-        dispatch.phone,
-        campaign.templateName,
-        campaign.bodyParams || [],
-        campaign.templateLanguage || "pt_BR",
-        undefined,
-        { phoneNumberId: creds.phoneNumberId, token: creds.token },
-      );
-
-      if (result.success) {
-        await updateCampaignDispatch(dispatch.id, {
-          status: "sent",
-          sentAt: new Date(),
-          whatsappMessageId: result.messageId || null,
-        });
-        sent++;
-      } else {
-        await updateCampaignDispatch(dispatch.id, {
-          status: "failed",
-          errorMessage: result.error || "Erro desconhecido",
-        });
-        failed++;
-      }
-
-      // Rate limit: 500ms between sends to avoid WhatsApp throttling
-      await new Promise(r => setTimeout(r, 500));
-    } catch (err: any) {
-      await updateCampaignDispatch(dispatch.id, {
-        status: "failed",
-        errorMessage: err.message || "Erro ao enviar",
-      });
-      failed++;
+  // Resolve credenciais pelo número escolhido (não exige mais Matriz .env quando usa número oficial)
+  const senderPnid: string | null = (campaign as any).senderPhoneNumberId ?? null;
+  const creds = await resolveTemplateCreds(senderPnid);
+  if (!creds.phoneNumberId || !creds.token) {
+    if (!isWhatsAppConfigured()) {
+      throw new Error("WhatsApp não configurado para o número de envio escolhido.");
     }
   }
 
-  // Update campaign status and schedule next run
-  const now = Date.now();
-  const updateData: any = {
-    lastRunAt: now,
-    totalContacts: contactList.length,
-  };
-
-  if (campaign.scheduleType === "recurring" && campaign.intervalDays && campaign.intervalDays > 0) {
-    updateData.nextRunAt = now + campaign.intervalDays * 24 * 60 * 60 * 1000;
-    updateData.status = "scheduled";
-  } else {
-    updateData.status = "completed";
+  // Resolve contatos ANTES de marcar como running (trava anti-acidente para base vazia)
+  const contactList = await resolveContacts(campaign);
+  if (contactList.length === 0) {
+    throw new Error(
+      "Nenhum destinatário selecionado. Adicione contatos à campanha ou selecione um filtro de público (tags/tipo) antes de disparar."
+    );
   }
 
-  await updateCampaign(campaignId, updateData);
+  runningCampaignIds.add(campaignId);
+  console.log(`[Campaign] Executando campanha "${campaign.name}" (ID: ${campaignId}, ${contactList.length} contatos, origem: ${creds.source})`);
 
-  console.log(`[Campaign] Campanha "${campaign.name}" concluída: ${sent} enviados, ${failed} falhas, ${contactList.length} total`);
+  try {
+    await updateCampaign(campaignId, { status: "running", totalContacts: contactList.length });
 
-  return { sent, failed, total: contactList.length };
+    const db = await getDb();
+    if (!db) throw new Error("DB not available");
+    const { campaignDispatches } = await import("../drizzle/schema");
+    const { sql } = await import("drizzle-orm");
+
+    // Calcula runNumber real usando MAX(runNumber) no banco (evita colisão quando lista cresce)
+    const maxRunRows = await db
+      .select({ maxRun: sql<number>`COALESCE(MAX(${campaignDispatches.runNumber}), 0)` })
+      .from(campaignDispatches)
+      .where(eq(campaignDispatches.campaignId, campaignId));
+    const runNumber = Number(maxRunRows[0]?.maxRun || 0) + 1;
+
+    // Cria dispatches pendentes
+    const dispatches = contactList.map(c => ({
+      campaignId,
+      contactId: c.id,
+      phone: c.phone,
+      contactName: c.name || null,
+      status: "pending" as const,
+      runNumber,
+    }));
+    await createCampaignDispatchesBatch(dispatches);
+
+    const createdDispatches = await db.select().from(campaignDispatches)
+      .where(and(
+        eq(campaignDispatches.campaignId, campaignId),
+        eq(campaignDispatches.runNumber, runNumber),
+      ));
+
+    let sent = 0;
+    let failed = 0;
+    let pausedByUser = false;
+
+    for (let idx = 0; idx < createdDispatches.length; idx++) {
+      const dispatch = createdDispatches[idx];
+
+      // Checa a cada 10 envios se o gestor pausou a campanha
+      if (idx > 0 && idx % 10 === 0) {
+        const currentState = await getCampaignById(campaignId);
+        if (currentState?.status === "paused") {
+          pausedByUser = true;
+          console.log(`[Campaign] Campanha ${campaignId} pausada manualmente após ${idx} contatos.`);
+          break;
+        }
+      }
+
+      try {
+        const personalizedParams = (campaign.bodyParams || []).map((p: string) =>
+          interpolateCampaignParam(p, dispatch.contactName)
+        );
+        const result = await sendWhatsAppTemplate(
+          dispatch.phone,
+          campaign.templateName,
+          personalizedParams,
+          campaign.templateLanguage || "pt_BR",
+          undefined,
+          { phoneNumberId: creds.phoneNumberId, token: creds.token },
+        );
+
+        if (result.success) {
+          await updateCampaignDispatch(dispatch.id, {
+            status: "sent",
+            sentAt: new Date(),
+            whatsappMessageId: result.messageId || null,
+          });
+          sent++;
+
+          // Registra a mensagem do template no histórico da conversa para o vendedor ver o contexto
+          try {
+            const summaryText = `[Campanha: ${campaign.name}] Template "${campaign.templateName}"${
+              personalizedParams.length ? ` (${personalizedParams.join(", ")})` : ""
+            }`;
+            if (senderPnid) {
+              const { mirrorOfficialMessage } = await import("./db");
+              await mirrorOfficialMessage({
+                phoneNumberId: senderPnid,
+                phone: dispatch.phone,
+                contactName: dispatch.contactName || undefined,
+                content: summaryText,
+                messageType: "text",
+                direction: "outbound",
+                senderName: `Campanha: ${campaign.name}`,
+                externalId: result.messageId || undefined,
+                timestamp: Date.now(),
+              });
+            } else {
+              const { getConversationByPhone, createMessage } = await import("./db");
+              const conv = await getConversationByPhone(dispatch.phone);
+              if (conv) {
+                await createMessage({
+                  conversationId: conv.id,
+                  content: summaryText,
+                  senderType: "bot",
+                  senderName: `Campanha: ${campaign.name}`,
+                  messageType: "text",
+                  externalId: result.messageId || undefined,
+                  metadata: { isTemplate: true, campaignId, templateName: campaign.templateName },
+                });
+              }
+            }
+          } catch { /* non-critical */ }
+        } else {
+          await updateCampaignDispatch(dispatch.id, {
+            status: "failed",
+            errorMessage: result.error || "Erro desconhecido",
+          });
+          failed++;
+        }
+
+        // Rate limit: 500ms entre envios para evitar throttling da Meta
+        await new Promise(r => setTimeout(r, 500));
+      } catch (err: any) {
+        await updateCampaignDispatch(dispatch.id, {
+          status: "failed",
+          errorMessage: err.message || "Erro ao enviar",
+        });
+        failed++;
+      }
+    }
+
+    const now = Date.now();
+    const updateData: any = {
+      lastRunAt: now,
+      totalContacts: contactList.length,
+    };
+
+    if (pausedByUser) {
+      updateData.status = "paused";
+    } else if (campaign.scheduleType === "recurring" && campaign.intervalDays && campaign.intervalDays > 0) {
+      updateData.nextRunAt = now + campaign.intervalDays * 24 * 60 * 60 * 1000;
+      updateData.status = "scheduled";
+    } else {
+      updateData.status = "completed";
+    }
+
+    await updateCampaign(campaignId, updateData);
+    console.log(`[Campaign] Campanha "${campaign.name}" finalizada (${updateData.status}): ${sent} enviados, ${failed} falhas, ${contactList.length} total`);
+    return { sent, failed, total: contactList.length };
+  } catch (err) {
+    // Em erro inesperado, devolve para paused em vez de deixar travada em "running"
+    await updateCampaign(campaignId, { status: "paused" }).catch(() => {});
+    throw err;
+  } finally {
+    runningCampaignIds.delete(campaignId);
+  }
 }
 
 // ─── Resolve contacts for a campaign ────────────────────────────────────────
@@ -160,13 +233,12 @@ async function resolveContacts(campaign: any): Promise<Array<{ id: number; name:
   if (!db) return [];
 
   // Filtro de público por tipo (lead | cliente), combinável com os demais
-  const kindCond = campaign.filterKind === "lead" || campaign.filterKind === "cliente"
-    ? [eq(contacts.kind, campaign.filterKind)]
-    : [];
+  const hasKindFilter = campaign.filterKind === "lead" || campaign.filterKind === "cliente";
+  const kindCond = hasKindFilter ? [eq(contacts.kind, campaign.filterKind)] : [];
 
-  // If specific contact IDs are set, use those
+  // 1) Lista explícita de contactIds
   if (campaign.contactIds && campaign.contactIds.length > 0) {
-    const rows = await db.select({
+    return db.select({
       id: contacts.id,
       name: contacts.name,
       phone: contacts.phone,
@@ -176,10 +248,9 @@ async function resolveContacts(campaign: any): Promise<Array<{ id: number; name:
         eq(contacts.isActive, true),
         ...kindCond,
       ));
-    return rows;
   }
 
-  // If filter tags are set, filter by tags
+  // 2) Filtro por tags
   if (campaign.filterTags && campaign.filterTags.length > 0) {
     const allContacts = await db.select({
       id: contacts.id,
@@ -195,14 +266,19 @@ async function resolveContacts(campaign: any): Promise<Array<{ id: number; name:
     });
   }
 
-  // No filter = all active contacts (respeitando o público, se definido)
-  const rows = await db.select({
-    id: contacts.id,
-    name: contacts.name,
-    phone: contacts.phone,
-  }).from(contacts)
-    .where(and(eq(contacts.isActive, true), ...kindCond));
-  return rows;
+  // 3) Filtro explícito por tipo (lead ou cliente)
+  if (hasKindFilter) {
+    return db.select({
+      id: contacts.id,
+      name: contacts.name,
+      phone: contacts.phone,
+    }).from(contacts)
+      .where(and(eq(contacts.isActive, true), ...kindCond));
+  }
+
+  // TRAVA ANTI-ACIDENTE: sem contactIds, sem filterTags e sem filterKind →
+  // nunca dispara para a base inteira por engano!
+  return [];
 }
 
 // ─── Handle delivery status updates from webhook ────────────────────────────
@@ -282,6 +358,56 @@ export async function handleCampaignResponse(phone: string): Promise<{
   };
 }
 
+/**
+ * Aplica etiqueta e inicia fluxo de resposta quando o cliente responde a uma campanha
+ * em QUALQUER número oficial (Matriz ou instância multi-número/coexistência).
+ */
+export async function applyCampaignResponseToConversation(conversationId: number, phone: string): Promise<void> {
+  try {
+    const resp = await handleCampaignResponse(phone);
+    if (!resp) return;
+    const { getConversationById, updateConversation } = await import("./db");
+    const conv = await getConversationById(conversationId);
+    if (resp.conversationTag && conv) {
+      try {
+        const existingMeta = ((conv.metadata as Record<string, unknown>) || {});
+        const tags = Array.isArray(existingMeta.tags) ? [...(existingMeta.tags as string[])] : [];
+        if (!tags.includes(resp.conversationTag)) tags.push(resp.conversationTag);
+        await updateConversation(conversationId, {
+          metadata: { ...existingMeta, tags, campaignId: resp.campaignId },
+        } as any);
+      } catch (e) { console.error("[Campaign] etiqueta resposta falhou:", e); }
+    }
+    if (resp.responseFlowId) {
+      try {
+        const { startFlowManually } = await import("./flowEngine");
+        await startFlowManually({
+          conversationId,
+          flowId: resp.responseFlowId,
+          phone,
+          contactName: conv?.contactName || undefined,
+        });
+      } catch (e) { console.error("[Campaign] responseFlowId falhou:", e); }
+    }
+  } catch { /* non-critical */ }
+}
+
+/** Destrava campanhas que ficaram presas em "running" se o container reiniciou no meio do disparo. */
+async function recoverStuckRunningCampaigns(): Promise<void> {
+  try {
+    const db = await getDb();
+    if (!db) return;
+    const { campaigns } = await import("../drizzle/schema");
+    const stuck = await db.update(campaigns)
+      .set({ status: "paused" })
+      .where(eq(campaigns.status, "running"))
+      .returning({ id: campaigns.id, name: campaigns.name });
+    if (stuck.length > 0) {
+      console.warn(`[Campaign] Destravadas ${stuck.length} campanha(s) que ficaram em 'running' após reinício: ${stuck.map(s => s.name).join(", ")}`);
+    }
+  } catch { /* non-critical */ }
+}
+
 // ─── Scheduler job (runs periodically to check scheduled campaigns) ─────────
 
 let campaignSchedulerInterval: ReturnType<typeof setInterval> | null = null;
@@ -313,6 +439,9 @@ async function checkScheduledCampaignsLocked(): Promise<void> {
 }
 
 export function startCampaignScheduler(): void {
+  // Recupera campanhas que ficaram travadas em 'running' antes de um restart
+  void recoverStuckRunningCampaigns();
+
   // Check every 5 minutes for scheduled campaigns
   if (campaignSchedulerInterval) clearInterval(campaignSchedulerInterval);
 

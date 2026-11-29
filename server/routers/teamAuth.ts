@@ -13,15 +13,14 @@ type MemberLike = { id: number; name: string; email: string; cargo: string; what
 /** Emite a sessão (cookie + user + auditoria) pra um membro já autenticado. */
 async function issueSession(ctx: any, member: MemberLike) {
   const virtualOpenId = `team_member_${member.id}`;
-  const existingUser = await getUserByOpenId(virtualOpenId);
-  if (!existingUser) {
-    await upsertUser({
-      openId: virtualOpenId, name: member.name, email: member.email,
-      role: member.cargo === "admin" ? "admin" : "user", lastSignedIn: new Date(),
-    });
-  } else {
-    await upsertUser({ openId: virtualOpenId, name: member.name, lastSignedIn: new Date() });
-  }
+  const targetRole = member.cargo === "admin" ? "admin" : "user";
+  await upsertUser({
+    openId: virtualOpenId,
+    name: member.name,
+    email: member.email,
+    role: targetRole,
+    lastSignedIn: new Date(),
+  });
   const token = await sdk.createSessionToken(virtualOpenId, { name: member.name });
   const cookieOptions = getSessionCookieOptions(ctx.req);
   ctx.res.cookie(COOKIE_NAME, token, { ...cookieOptions, maxAge: ONE_YEAR_MS });

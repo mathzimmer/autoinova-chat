@@ -390,7 +390,17 @@ export const settingsRouter = router({
     }),
 
   getAll: protectedProcedure.query(async () => {
-    return getAllSettings();
+    const all = await getAllSettings();
+    // Nunca vazar tokens/segredos em texto claro via settings.getAll
+    const SECRET_KEYS = new Set(["instagram_accounts", "capi_access_token", "meta_ads_config"]);
+    const filtered: Record<string, string> = {};
+    for (const [key, val] of Object.entries(all)) {
+      const k = key.toLowerCase();
+      if (SECRET_KEYS.has(k)) continue;
+      if (k.includes("token") || k.includes("secret") || k.includes("password") || k.includes("api_key")) continue;
+      filtered[key] = val;
+    }
+    return filtered;
   }),
 
   save: adminProcedure

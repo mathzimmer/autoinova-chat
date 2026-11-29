@@ -275,11 +275,23 @@ async function initDebounce() {
       }
       // === END FLOW ENGINE ===
 
+      // Freio de emergência global + blocklist de telefones
+      const { isGlobalAiEnabled, isPhoneBlocklisted } = await import("./coexistence");
+      if (!(await isGlobalAiEnabled())) {
+        console.log(`[Debounce] Conversa ${conversationId}: freio global da IA desligado`);
+        emitTypingIndicator(conversationId, false, "Auto Inova - Matriz IA");
+        return;
+      }
+
       // IA "livre" só entra se: aiActive na conversa E a conexão permitir (IA automática
       // ligada) OU a IA foi escolhida explicitamente (fluxo/atendente). Nunca "globalmente".
       const freshConv = await getConversationById(conversationId);
+      if (await isPhoneBlocklisted(freshConv?.phone)) {
+        emitTypingIndicator(conversationId, false, "Auto Inova - Matriz IA");
+        return;
+      }
       const { isConnectionAiAllowed } = await import("./db");
-      if (!freshConv?.aiActive || !(await isConnectionAiAllowed(freshConv))) {
+      if (!freshConv?.aiActive || freshConv.routingState === "human" || !(await isConnectionAiAllowed(freshConv))) {
         console.log(`[Debounce] Conversa ${conversationId}: IA não liberada nesta conexão/conversa, sem resposta automática`);
         emitTypingIndicator(conversationId, false, "Auto Inova - Matriz IA");
         return;
@@ -391,8 +403,14 @@ async function initDebounce() {
 
           if (conversation.channel === "whatsapp" && isWhatsAppConfigured() && conversation.phone) {
             sendResult = await sendTextMessage(conversation.phone, aiResult.response);
-          } else if (conversation.channel === "instagram" && isInstagramConfigured() && conversation.platformUserId) {
-            sendResult = await sendPlatformMessage("instagram", conversation.platformUserId, aiResult.response);
+          } else if (conversation.channel === "instagram" && conversation.platformUserId) {
+            // Instagram multi-conta: usa o token da conta dona da conversa quando houver instanceName
+            if ((conversation as any).instanceName) {
+              const { sendInstagramDM } = await import("./instagramFacebook");
+              sendResult = await sendInstagramDM((conversation as any).instanceName, conversation.platformUserId, aiResult.response);
+            } else if (isInstagramConfigured()) {
+              sendResult = await sendPlatformMessage("instagram", conversation.platformUserId, aiResult.response);
+            }
           } else if (conversation.channel === "facebook" && isFacebookConfigured() && conversation.platformUserId) {
             sendResult = await sendPlatformMessage("facebook", conversation.platformUserId, aiResult.response);
           }

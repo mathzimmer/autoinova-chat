@@ -23,17 +23,23 @@ export type CommentRule = {
 
 /** Gera uma resposta da IA baseada no texto do comentário (usa o agente do estoque). */
 async function aiReplyForComment(commentText: string, instruction?: string): Promise<string | null> {
+  const tempSessionId = `ig_comment_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   try {
-    const { runAgentV2Turn } = await import("./agentV2");
-    const guia = instruction?.trim()
-      ? `\nComo conduzir a conversa (siga à risca): ${instruction.trim()}`
-      : ` Não invente informação; se ele perguntou de um carro específico, diga que pode ajudar e peça o que ele procura.`;
-    const prompt = `Um seguidor comentou no nosso Instagram: "${commentText}".\n` +
-      `Responda em 1 a 2 frases, em português do Brasil, simpático e natural, ` +
-      `tratando do que ele disse e convidando a continuar a conversa aqui no direct.${guia}`;
-    const out: any = await runAgentV2Turn({ sessionId: `ig_comment_${Date.now()}`, history: [], message: prompt });
-    const reply = (out?.reply || (Array.isArray(out?.messages) ? out.messages[0] : "") || "").toString().trim();
-    return reply || null;
+    const { runAgentV2Turn, resetSession } = await import("./agentV2");
+    try {
+      const guia = instruction?.trim()
+        ? `\nComo conduzir a conversa (siga à risca): ${instruction.trim()}`
+        : ` Não invente informação; se ele perguntou de um carro específico, diga que pode ajudar e peça o que ele procura.`;
+      const prompt = `Um seguidor comentou no nosso Instagram: "${commentText}".\n` +
+        `Responda em 1 a 2 frases, em português do Brasil, simpático e natural, ` +
+        `tratando do que ele disse e convidando a continuar a conversa aqui no direct.${guia}`;
+      const out: any = await runAgentV2Turn({ sessionId: tempSessionId, history: [], message: prompt });
+      const reply = (out?.reply || (Array.isArray(out?.messages) ? out.messages[0] : "") || "").toString().trim();
+      return reply || null;
+    } finally {
+      // Limpa sessão temporária da RAM para evitar memory leak
+      resetSession(tempSessionId);
+    }
   } catch (e) {
     console.error("[instagram] IA do comentário falhou:", e);
     return null;
@@ -125,7 +131,50 @@ export async function handleInstagramComment(value: any, igAccountId?: string): 
     }
     if (dm) {
       const r = await sendInstagramDMForComment(igAccountId, commentId, dm).catch(() => null);
-      if (r?.success) newStatus = "dm_sent";
+      if (r?.success) {
+        newStatus = "dm_sent";
+        // Espelha a origem do comentário + DM na conversa do Instagram para a IA e o vendedor
+        // terem contexto quando o seguidor responder no Direct.
+        if (fromUserId) {
+          try {
+            const { getConversationByPlatformUserId, createConversation, createMessage, getConnectionAiAuto } = await import("./db");
+            const { emitNewMessage } = await import("./socket");
+            let conv = await getConversationByPlatformUserId(fromUserId, "instagram");
+            if (!conv) {
+              conv = await createConversation({
+                phone: `instagram_${fromUserId}`,
+                contactName: fromUsername ? `@${fromUsername}` : "Seguidor Instagram",
+                channel: "instagram",
+                instanceName: igAccountId,
+                platformUserId: fromUserId,
+                status: "open",
+                aiActive: await getConnectionAiAuto("meta:instagram"),
+                lastMessageAt: Date.now(),
+                metadata: { originCommentId: commentId, originCommentText: text.slice(0, 300) },
+              });
+            }
+            if (conv) {
+              await createMessage({
+                conversationId: conv.id,
+                content: `💬 Comentou no post: "${text.slice(0, 300)}"`,
+                senderType: "internal",
+                senderName: "Instagram",
+                messageType: "system",
+              } as any);
+              const dmMsg = await createMessage({
+                conversationId: conv.id,
+                content: dm,
+                senderType: "bot",
+                senderName: "Auto Inova - Instagram IA",
+                messageType: "text",
+                externalId: r.messageId || undefined,
+                metadata: { fromCommentId: commentId },
+              });
+              emitNewMessage(conv.id, dmMsg);
+            }
+          } catch { /* non-critical */ }
+        }
+      }
     }
     await db.update(instagramComments).set({ status: newStatus }).where(eq(instagramComments.commentId, commentId));
     console.log(`[instagram] automação aplicada no comentário ${commentId} → ${newStatus}`);

@@ -14,6 +14,11 @@ export const reengagementRouter = router({
       maxAttempts: z.number().min(1).max(10).optional(),
       maxPerRun: z.number().min(1).max(100).optional(),
       checkIntervalMinutes: z.number().min(1).max(60).optional(),
+      businessHoursOnly: z.boolean().optional(),
+      startHour: z.number().min(0).max(23).optional(),
+      endHour: z.number().min(1).max(24).optional(),
+      slaAlertEnabled: z.boolean().optional(),
+      slaAlertMinutes: z.number().min(5).max(1440).optional(),
       steps: z.array(z.object({
         afterMinutes: z.number().min(5).max(43200),
         strategy: z.enum(["flow", "ai_message", "template"]),

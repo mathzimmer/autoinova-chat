@@ -18,12 +18,12 @@
  * tornam o cutover instantâneo e reversível).
  */
 
-import { getDb, getSetting, upsertSetting, createMessage, getLeadByConversationId } from "./db";
+import { getDb, getSetting, upsertSetting, createMessage, getLeadByConversationId, createTeamNotification, updateConversation } from "./db";
 import { getStoreConfig } from "./storeConfig";
 import { conversations, leads, messages, reengagementAttempts } from "../drizzle/schema";
 import { and, desc, eq, inArray, isNotNull, lt, notInArray, or, sql } from "drizzle-orm";
-import { isConfigured as isWhatsAppConfigured } from "./whatsapp";
-import { sendWhatsAppTemplate } from "./whatsappTemplates";
+import { sendWhatsAppTemplate, resolveTemplateCreds } from "./whatsappTemplates";
+import { isWithinBusinessHours, isPhoneBlocklisted } from "./coexistence";
 
 // ─── Config ──────────────────────────────────────────────────────────────────
 
@@ -44,6 +44,13 @@ export type ReengagementConfig = {
   maxAttempts: number;
   maxPerRun: number;
   checkIntervalMinutes: number;
+  /** Horário comercial permitido para disparos automáticos (America/Sao_Paulo). */
+  businessHoursOnly?: boolean;
+  startHour?: number;
+  endHour?: number;
+  /** Alerta de SLA para vendedores em coexistência (notifica no sino se cliente aguarda sem resposta). */
+  slaAlertEnabled?: boolean;
+  slaAlertMinutes?: number;
   steps: ReengagementStep[];
   /** Instruções de tom por tentativa para a estratégia ai_message. */
   aiMessages: string[];
@@ -54,6 +61,11 @@ export const REENGAGEMENT_DEFAULTS: ReengagementConfig = {
   maxAttempts: 3,
   maxPerRun: 20,
   checkIntervalMinutes: 2,
+  businessHoursOnly: true,
+  startHour: 8,
+  endHour: 19,
+  slaAlertEnabled: true,
+  slaAlertMinutes: 15,
   steps: [
     { afterMinutes: 30, strategy: "flow", flowId: null },
     { afterMinutes: 1440, strategy: "ai_message" },
@@ -125,17 +137,111 @@ export function decideNextAttempt(
   return { attemptNumber, step };
 }
 
+const OPT_OUT_REGEX = /\b(parar|pare|sair|cancelar|descadastrar|nao quero|não quero|nao tenho interesse|não tenho interesse|stop)\b/i;
+
+/**
+ * Alerta silencioso de SLA para coexistência: avisa o vendedor/gestor no sino do CRM
+ * quando um lead mandou mensagem e está aguardando resposta há mais de `slaAlertMinutes`.
+ * Não envia nenhuma mensagem ao cliente.
+ */
+async function runCoexistenceSlaAlerts(config: ReengagementConfig): Promise<void> {
+  if (config.slaAlertEnabled === false) return;
+  if (config.businessHoursOnly !== false && !isWithinBusinessHours({ startHour: config.startHour, endHour: config.endHour })) {
+    return;
+  }
+  const db = await getDb();
+  if (!db) return;
+
+  const thresholdMs = Math.max(5, config.slaAlertMinutes ?? 15) * 60_000;
+  const now = Date.now();
+  const cutoff = now - thresholdMs;
+  const maxAge = now - 12 * 60 * 60_000; // só conversas das últimas 12h
+
+  try {
+    const waiting = await db
+      .select({
+        id: conversations.id,
+        phone: conversations.phone,
+        contactName: conversations.contactName,
+        assignedTo: conversations.assignedTo,
+        instanceName: conversations.instanceName,
+        channel: conversations.channel,
+        metadata: conversations.metadata,
+        lastCustomerMessageAt: conversations.lastCustomerMessageAt,
+        isLead: leads.isLead,
+      })
+      .from(conversations)
+      .leftJoin(leads, eq(leads.conversationId, conversations.id))
+      .where(and(
+        inArray(conversations.status, ["open", "pending"]),
+        isNotNull(conversations.lastCustomerMessageAt),
+        lt(conversations.lastCustomerMessageAt, cutoff),
+        sql`${conversations.lastCustomerMessageAt} > ${maxAge}`,
+        or(sql`${leads.isLead} IS NULL`, eq(leads.isLead, true)),
+      ))
+      .limit(40);
+
+    for (const conv of waiting) {
+      try {
+        const lastMsg = await db
+          .select({ id: messages.id, senderType: messages.senderType })
+          .from(messages)
+          .where(eq(messages.conversationId, conv.id))
+          .orderBy(desc(messages.createdAt))
+          .limit(1);
+
+        if (!lastMsg[0] || lastMsg[0].senderType !== "customer") continue;
+
+        const meta = ((conv.metadata as Record<string, unknown>) || {});
+        if (meta.slaAlertedMsgId === lastMsg[0].id) continue; // já alertado para esta msg
+
+        // Resolve destinatário: vendedor atribuído → usuário dono da instância oficial → fallback sem crash
+        let targetTeamMemberId: number | null = conv.assignedTo || null;
+        if (!targetTeamMemberId && conv.channel === "whatsapp" && conv.instanceName) {
+          const { getWhatsappNumberByPhoneNumberId } = await import("./whatsappMultiNumber");
+          const rec = await getWhatsappNumberByPhoneNumberId(conv.instanceName).catch(() => null);
+          targetTeamMemberId = (rec as any)?.assignedUserId || null;
+        }
+        if (!targetTeamMemberId) continue;
+
+        // Converte teamMemberId → users.id (usado por teamNotifications.userId)
+        const { getUserByOpenId } = await import("./db");
+        const usr = await getUserByOpenId(`team_member_${targetTeamMemberId}`).catch(() => null);
+        const notifyUserId = usr?.id || targetTeamMemberId;
+
+        const waitMin = Math.round((now - Number(conv.lastCustomerMessageAt)) / 60_000);
+        const who = conv.contactName || conv.phone;
+        await createTeamNotification({
+          userId: notifyUserId,
+          type: "sla_alert",
+          title: `⏳ Cliente aguardando há ${waitMin} min: ${who}`,
+          message: "Responda pelo WhatsApp Business ou pelo CRM para não esfriar o lead.",
+          conversationId: conv.id,
+        });
+        await updateConversation(conv.id, {
+          metadata: { ...meta, slaAlertedMsgId: lastMsg[0].id },
+        } as any);
+      } catch { /* non-critical per conversation */ }
+    }
+  } catch (err) {
+    console.error("[CoexistenceSLA] Erro ao checar SLA:", err);
+  }
+}
+
 // ─── Job principal ───────────────────────────────────────────────────────────
 
 export async function runReengagementJob(): Promise<{ sent: number; skipped: number; errors: number }> {
   const config = await getReengagementConfig();
 
+  // Alerta de SLA para coexistência roda independente de follow-up automático ao cliente
+  await runCoexistenceSlaAlerts(config);
+
   if (!config.enabled) {
     return { sent: 0, skipped: 0, errors: 0 }; // feature flag desligada — legados ativos
   }
 
-  if (!isWhatsAppConfigured()) {
-    console.log("[Reengagement] WhatsApp não configurado, pulando.");
+  // Respeita horário comercial (nunca envia mensagens automáticas de madrugada)
+  if (config.businessHoursOnly !== false && !isWithinBusinessHours({ startHour: config.startHour, endHour: config.endHour })) {
     return { sent: 0, skipped: 0, errors: 0 };
   }
 
@@ -152,6 +258,8 @@ export async function runReengagementJob(): Promise<{ sent: number; skipped: num
         id: conversations.id,
         phone: conversations.phone,
         contactName: conversations.contactName,
+        channel: conversations.channel,
+        instanceName: conversations.instanceName,
         lastCustomerMessageAt: conversations.lastCustomerMessageAt,
         funnelStatus: leads.funnelStatus,
       })
@@ -163,6 +271,7 @@ export async function runReengagementJob(): Promise<{ sent: number; skipped: num
           eq(conversations.aiActive, true),
           isNotNull(conversations.lastCustomerMessageAt),
           lt(conversations.lastCustomerMessageAt, cutoff),
+          or(sql`${leads.isLead} IS NULL`, eq(leads.isLead, true)),
           or(
             sql`${leads.funnelStatus} IS NULL`,
             notInArray(leads.funnelStatus, ["fechado", "perdido", "encaminhado_vendedor"]),
@@ -183,6 +292,11 @@ export async function runReengagementJob(): Promise<{ sent: number; skipped: num
       if (sent >= config.maxPerRun) break;
 
       try {
+        if (await isPhoneBlocklisted(conv.phone)) {
+          skipped++;
+          continue;
+        }
+
         // Tentativas já feitas (motor v2)
         const attempts = await db
           .select({ id: reengagementAttempts.id })
@@ -190,13 +304,18 @@ export async function runReengagementJob(): Promise<{ sent: number; skipped: num
           .where(eq(reengagementAttempts.conversationId, conv.id));
         const attemptsMade = attempts.length;
 
-        // Última mensagem (anti-duplo: se é nossa, aguarda o cliente)
+        // Última mensagem (anti-duplo + opt-out)
         const lastMsg = await db
-          .select({ senderType: messages.senderType })
+          .select({ senderType: messages.senderType, content: messages.content })
           .from(messages)
           .where(eq(messages.conversationId, conv.id))
           .orderBy(desc(messages.createdAt))
           .limit(1);
+
+        if (lastMsg[0]?.senderType === "customer" && OPT_OUT_REGEX.test(lastMsg[0].content || "")) {
+          skipped++;
+          continue;
+        }
 
         const decision = decideNextAttempt(
           config,
@@ -216,7 +335,14 @@ export async function runReengagementJob(): Promise<{ sent: number; skipped: num
         let usedMessage = "";
         let usedFlowId: number | null = null;
 
-        if (step.strategy === "flow") {
+        // Se passou de 24h em canal oficial, força template (texto livre falharia com erro 131047)
+        const isOfficialChannel = conv.channel === "whatsapp" || conv.channel === "zernio";
+        const past24h = Date.now() - Number(conv.lastCustomerMessageAt) > 23.5 * 60 * 60_000;
+        const effectiveStrategy = (isOfficialChannel && past24h && step.strategy !== "template")
+          ? "template"
+          : step.strategy;
+
+        if (effectiveStrategy === "flow") {
           const flowId = step.flowId ?? null;
           if (!flowId) {
             console.log(`[Reengagement] Passo ${attemptNumber} é "flow" mas não tem flowId — configure em reengagement_config`);
@@ -227,7 +353,7 @@ export async function runReengagementJob(): Promise<{ sent: number; skipped: num
           const { triggerRescueFlow } = await import("./flowEngine");
           ok = await triggerRescueFlow(conv.id, flowId, conv.phone, conv.contactName || undefined, attemptNumber);
           usedMessage = `[Fluxo de resgate #${flowId}, tentativa ${attemptNumber}]`;
-        } else if (step.strategy === "ai_message") {
+        } else if (effectiveStrategy === "ai_message") {
           const { generateFollowUpMessage, FOLLOW_UP_DEFAULTS } = await import("./followUp");
           usedMessage = await generateFollowUpMessage(conv.contactName, {
             vehicleInterest: lead?.vehicleInterest,
@@ -238,19 +364,30 @@ export async function runReengagementJob(): Promise<{ sent: number; skipped: num
 
           const { resolveChannelSender } = await import("./channelAdapter");
           const sender = await resolveChannelSender(conv.id);
-          await sender.text(usedMessage);
-          await createMessage({
-            conversationId: conv.id,
-            content: usedMessage,
-            senderType: "bot",
-            senderName: botSenderName,
-            messageType: "text",
-          });
-          ok = true;
+          const sendRes = await sender.text(usedMessage);
+          ok = typeof sendRes === "object" && sendRes !== null ? sendRes.success !== false : true;
+          if (ok) {
+            await createMessage({
+              conversationId: conv.id,
+              content: usedMessage,
+              senderType: "bot",
+              senderName: botSenderName,
+              messageType: "text",
+              externalId: sendRes?.messageId || undefined,
+            });
+          }
         } else {
-          // template
+          // template pela instância/WABA própria da conversa (não exige Matriz .env)
           const templateName = step.templateName || "follow_up_reengajamento";
-          const result = await sendWhatsAppTemplate(conv.phone, templateName, [conv.contactName || "cliente"]);
+          const creds = await resolveTemplateCreds(conv.instanceName ?? null);
+          const result = await sendWhatsAppTemplate(
+            conv.phone,
+            templateName,
+            [conv.contactName || "cliente"],
+            "pt_BR",
+            undefined,
+            { phoneNumberId: creds.phoneNumberId, token: creds.token },
+          );
           ok = result.success;
           usedMessage = `[Template: ${templateName}]${ok ? "" : ` falhou: ${result.error || "?"}`}`;
           if (ok) {
@@ -260,6 +397,7 @@ export async function runReengagementJob(): Promise<{ sent: number; skipped: num
               senderType: "bot",
               senderName: botSenderName,
               messageType: "text",
+              externalId: result.messageId || undefined,
               metadata: { isTemplate: true },
             });
           }

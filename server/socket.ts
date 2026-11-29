@@ -24,6 +24,19 @@ export function initSocketIO(httpServer: HttpServer) {
       const fakeReq = { headers: { cookie: socket.handshake.headers.cookie || "" } } as any;
       const user = await sdk.authenticateRequest(fakeReq);
       if (!user) return next(new Error("unauthorized"));
+      // Verifica se membro da equipe ainda está ativo (revoga acesso de ex-vendedor)
+      if (user.openId && user.openId.startsWith("team_member_")) {
+        const tmId = parseInt(user.openId.replace("team_member_", ""), 10);
+        if (tmId) {
+          const { getTeamMemberById } = await import("./db");
+          const member = await getTeamMemberById(tmId);
+          if (!member || (member as any).status !== "ativo") {
+            return next(new Error("unauthorized"));
+          }
+          (socket.data as any).teamMemberId = member.id;
+          (socket.data as any).cargo = member.cargo;
+        }
+      }
       (socket.data as any).userId = user.id;
       next();
     } catch {
@@ -32,11 +45,28 @@ export function initSocketIO(httpServer: HttpServer) {
   });
 
   io.on("connection", (socket) => {
-    console.log(`[Socket] Client connected: ${socket.id}`);
+    const uid = (socket.data as any).userId;
+    if (uid) socket.join(`user:${uid}`);
+    console.log(`[Socket] Client connected: ${socket.id} (user=${uid ?? "?"})`);
 
-    // Join a conversation room
-    socket.on("join_conversation", (conversationId: number) => {
-      socket.join(`conversation:${conversationId}`);
+    // Join a conversation room (valida escopo para vendedores)
+    socket.on("join_conversation", async (conversationId: number) => {
+      try {
+        const cargo = (socket.data as any).cargo as string | undefined;
+        const tmId = (socket.data as any).teamMemberId as number | undefined;
+        if (cargo === "vendedor" && tmId) {
+          const { getConversationById, allowedInboxSourcesForMember } = await import("./db");
+          const { conversationSourceValue } = await import("./routers/_helpers");
+          const conv = await getConversationById(conversationId);
+          if (!conv) return;
+          const allowed = await allowedInboxSourcesForMember(tmId);
+          const src = conversationSourceValue(conv as any);
+          if (!allowed.includes(src) && conv.assignedTo !== tmId) return;
+        }
+        socket.join(`conversation:${conversationId}`);
+      } catch {
+        /* ignore invalid room */
+      }
     });
 
     // Leave a conversation room
@@ -44,9 +74,22 @@ export function initSocketIO(httpServer: HttpServer) {
       socket.leave(`conversation:${conversationId}`);
     });
 
-    // Join the inbox room (for all conversation updates)
-    socket.on("join_inbox", () => {
-      socket.join("inbox");
+    // Join the inbox room (vendedor entra apenas nas salas das instâncias dele)
+    socket.on("join_inbox", async () => {
+      try {
+        const cargo = (socket.data as any).cargo as string | undefined;
+        const tmId = (socket.data as any).teamMemberId as number | undefined;
+        if (cargo === "vendedor" && tmId) {
+          const { allowedInboxSourcesForMember } = await import("./db");
+          const allowed = await allowedInboxSourcesForMember(tmId);
+          for (const src of allowed) socket.join(`inbox:${src}`);
+          socket.join(`inbox:assignee:${tmId}`);
+          return;
+        }
+        socket.join("inbox");
+      } catch {
+        /* ignore */
+      }
     });
 
     // Typing indicator
@@ -67,17 +110,54 @@ export function getIO(): SocketIOServer {
   return io;
 }
 
+// Helper: emite para sala global "inbox" (admins/gerentes) + sala da instância/vendedor
+async function emitToScopedInbox(conversationId: number, event: string, payload: unknown) {
+  if (!io) return;
+  io.to("inbox").emit(event, payload);
+  try {
+    const { getConversationById } = await import("./db");
+    const { conversationSourceValue } = await import("./routers/_helpers");
+    const conv = await getConversationById(conversationId);
+    if (conv) {
+      const src = conversationSourceValue(conv as any);
+      io.to(`inbox:${src}`).emit(event, payload);
+      if (conv.assignedTo) {
+        io.to(`inbox:assignee:${conv.assignedTo}`).emit(event, payload);
+      }
+    }
+  } catch {
+    /* best-effort */
+  }
+}
+
 // Emit events
 export function emitNewMessage(conversationId: number, message: unknown) {
   if (!io) return;
   io.to(`conversation:${conversationId}`).emit("new_message", message);
-  io.to("inbox").emit("conversation_updated", { conversationId, message });
+  void emitToScopedInbox(conversationId, "conversation_updated", { conversationId, message });
 }
 
 export function emitConversationUpdate(conversationId: number, data: unknown) {
   if (!io) return;
   io.to(`conversation:${conversationId}`).emit("conversation_updated", data);
-  io.to("inbox").emit("conversation_updated", { conversationId, ...data as object });
+  void emitToScopedInbox(conversationId, "conversation_updated", { conversationId, ...(data as object) });
+}
+
+export function emitMessageStatusUpdate(
+  conversationId: number,
+  data: { messageId?: number; externalId: string; status: string; deliveryError?: string | null },
+) {
+  if (!io) return;
+  io.to(`conversation:${conversationId}`).emit("message_status", { conversationId, ...data });
+}
+
+export function emitNotification(userId: number | null | undefined, notification: unknown) {
+  if (!io) return;
+  if (userId) {
+    io.to(`user:${userId}`).emit("new_notification", notification);
+  } else {
+    io.to("inbox").emit("new_notification", notification);
+  }
 }
 
 export function emitTypingIndicator(conversationId: number, isTyping: boolean, senderName: string) {

@@ -61,3 +61,33 @@ export function conversationSourceValue(conv: { channel?: string | null; instanc
   if (conv.channel === "instagram") return conv.instanceName ? `ig:${conv.instanceName}` : "instagram";
   return "matriz";
 }
+
+/**
+ * ID unificado para `conversations.assignedTo` / `leads.ownerId`:
+ * usa `teamMembers.id` quando o usuário logado é membro da equipe (`team_member_<id>`),
+ * eliminando a colisão `users.id` vs `teamMembers.id` que fazia conversas sumirem do Inbox.
+ */
+export async function currentAssigneeId(ctx: any): Promise<number | null> {
+  const member = await currentTeamMember(ctx);
+  if (member) return member.id;
+  return ctx?.user?.id ?? null;
+}
+
+/**
+ * Guard centralizado de acesso à conversa: impede IDOR de vendedores em
+ * conversas de outros vendedores ou da Matriz.
+ */
+export async function assertCanAccessConversation(ctx: any, conversationId: number) {
+  const { getConversationById, allowedInboxSourcesForMember } = await import("../db");
+  const conv = await getConversationById(conversationId);
+  if (!conv) throw new Error("Conversa não encontrada");
+  const member = await currentTeamMember(ctx);
+  if (member && member.cargo === "vendedor") {
+    const allowed = await allowedInboxSourcesForMember(member.id);
+    const src = conversationSourceValue(conv as any);
+    if (!allowed.includes(src) && conv.assignedTo !== member.id) {
+      throw new Error("Sem permissão para esta conversa");
+    }
+  }
+  return conv;
+}

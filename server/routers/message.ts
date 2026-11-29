@@ -5,15 +5,17 @@ import { and, eq, like, or } from "drizzle-orm";
 import { protectedProcedure, router } from "../_core/trpc";
 import {
   getDb, listMessages, createMessage, getConversationById, updateConversation,
-  getLeadByConversationId, updateMessageExternalId, setWindowExpired,
+  getLeadByConversationId, updateMessageExternalId, setWindowExpired, updateMessageDeliveryStatus,
 } from "../db";
-import { sendTextMessage, sendImageMessage, sendAudioMessage, sendVideoMessage, isConfigured as isWhatsAppConfigured } from "../whatsapp";
+import { sendTextMessage, sendImageMessage, sendAudioMessage, sendVideoMessage, sendDocumentMessage, isConfigured as isWhatsAppConfigured } from "../whatsapp";
 import { sendPlatformMessage, isInstagramConfigured, isFacebookConfigured } from "../instagramFacebook";
 import { storagePut } from "../storage";
 import { convertWebmToOgg, needsConversionForWhatsApp, isWebmAudio } from "../audioConverter";
 import { invokeLLM } from "../_core/llm";
 import { transcribeAudio } from "../_core/voiceTranscription";
-import { emitNewMessage, emitConversationUpdate } from "../socket";
+import { emitNewMessage, emitConversationUpdate, emitMessageStatusUpdate } from "../socket";
+import { assertCanAccessConversation, currentAssigneeId } from "./_helpers";
+import { pauseAutomationOnHumanReply } from "../coexistence";
 
 export const messageRouter = router({
   list: protectedProcedure
@@ -21,7 +23,8 @@ export const messageRouter = router({
       conversationId: z.number(),
       limit: z.number().optional(),
     }))
-    .query(async ({ input }) => {
+    .query(async ({ input, ctx }) => {
+      await assertCanAccessConversation(ctx, input.conversationId);
       return listMessages(input.conversationId, input.limit);
     }),
 
@@ -34,11 +37,12 @@ export const messageRouter = router({
       caption: z.string().optional(),
     }))
     .mutation(async ({ input, ctx }) => {
-      const conv = await getConversationById(input.conversationId);
+      const conv = await assertCanAccessConversation(ctx, input.conversationId);
       if (!conv?.phone) throw new Error("Conversa sem telefone");
 
-      // Atendente assume a conversa ao enviar fotos
-      await updateConversation(input.conversationId, { aiActive: false, assignedTo: ctx.user.id });
+      // Atendente assume a conversa ao enviar fotos (usa teamMembers.id + pausa IA/fluxo/debounce)
+      const assigneeId = await currentAssigneeId(ctx);
+      await pauseAutomationOnHumanReply(input.conversationId, { assignedTo: assigneeId, source: "crm_media" });
 
       // Roteia por canal da conversa (bug: antes ia sempre pela Matriz oficial)
       const zConvId = conv.channel === "zernio" ? ((conv.metadata as any)?.zernioConversationId as string | undefined) : undefined;
@@ -138,6 +142,8 @@ export const messageRouter = router({
       senderType: z.enum(["agent", "bot", "internal"]).default("agent"),
     }))
     .mutation(async ({ input, ctx }) => {
+      await assertCanAccessConversation(ctx, input.conversationId);
+
       // Nota interna: visível só para o time, NUNCA vai para o cliente
       if (input.senderType === "internal") {
         const note = await createMessage({
@@ -151,13 +157,13 @@ export const messageRouter = router({
         return note;
       }
 
-      // When agent sends a message, automatically pause AI
+      // When agent sends a message, automatically pause AI, flows & debounces (using teamMembers.id)
       if (input.senderType === "agent") {
-        await updateConversation(input.conversationId, {
-          aiActive: false,
-          assignedTo: ctx.user.id,
+        const assigneeId = await currentAssigneeId(ctx);
+        await pauseAutomationOnHumanReply(input.conversationId, {
+          assignedTo: assigneeId,
+          source: "crm_send",
         });
-        emitConversationUpdate(input.conversationId, { aiActive: false, assignedTo: ctx.user.id });
       }
 
       const message = await createMessage({
@@ -303,19 +309,21 @@ export const messageRouter = router({
   sendMedia: protectedProcedure
     .input(z.object({
       conversationId: z.number(),
-      mediaType: z.enum(["image", "audio", "video"]),
+      mediaType: z.enum(["image", "audio", "video", "document"]),
       base64Data: z.string(), // base64 encoded file data
       mimeType: z.string(),
       fileName: z.string().optional(),
       caption: z.string().optional(),
     }))
     .mutation(async ({ input, ctx }) => {
-      // When agent sends media, automatically pause AI
-      await updateConversation(input.conversationId, {
-        aiActive: false,
-        assignedTo: ctx.user.id,
+      const convForSend = await assertCanAccessConversation(ctx, input.conversationId);
+
+      // When agent sends media, automatically pause AI, flows & debounces (using teamMembers.id)
+      const assigneeId = await currentAssigneeId(ctx);
+      await pauseAutomationOnHumanReply(input.conversationId, {
+        assignedTo: assigneeId,
+        source: "crm_media",
       });
-      emitConversationUpdate(input.conversationId, { aiActive: false, assignedTo: ctx.user.id });
 
       // Upload original to S3 (for chat display)
       const buffer = Buffer.from(input.base64Data, "base64");
@@ -375,6 +383,8 @@ export const messageRouter = router({
         ? (input.caption || "[Imagem enviada]")
         : input.mediaType === "video"
         ? (input.caption || "[Vídeo enviado]")
+        : input.mediaType === "document"
+        ? (input.caption || `[Documento: ${input.fileName || "arquivo.pdf"}]`)
         : "[Mensagem de voz]";
 
       const message = await createMessage({
@@ -404,107 +414,89 @@ export const messageRouter = router({
         })();
       }
 
-      // === ENVIO PARA INSTÂNCIA EVOLUTION ===
-      const convForSend = await getConversationById(input.conversationId);
-      if (convForSend?.channel === "evolution" && (convForSend as any).instanceName && convForSend.phone) {
-        const { evolutionSendMedia, evolutionSendAudio } = await import("../evolutionService");
-        const meta = (convForSend.metadata as any) || {};
-        const toJid = (meta.evolutionLidJid as string) || (meta.evolutionRemoteJid as string) || convForSend.phone;
-        const instName = (convForSend as any).instanceName as string;
+      // Helper para registrar externalId (evita eco duplicado na coexistência) ou marcar falha real
+      let sendRes: { success: boolean; messageId?: string; error?: string } = { success: false, error: "Canal não configurado" };
 
-        const sendPromise = input.mediaType === "audio"
-          // Áudio: endpoint dedicado de VOZ (ptt) com o ogg convertido
-          ? evolutionSendAudio(instName, toJid, whatsappAudioUrl || mediaUrl)
-          : evolutionSendMedia(instName, toJid, mediaUrl, input.mediaType, input.caption, input.fileName);
-
-        sendPromise.then((r) => {
-          console.log(`[SendMedia] ✅ Evolution ${input.mediaType} enviado:`, JSON.stringify(r).substring(0, 200));
-        }).catch((err) => {
-          console.error(`[SendMedia] ❌ Evolution ${input.mediaType} falhou:`, err);
-        });
-        return message;
-      }
-
-      // === ENVIO PARA INSTÂNCIA ZERNIO (coexistência oficial) ===
-      if (convForSend?.channel === "zernio") {
-        const zConvId = (convForSend.metadata as any)?.zernioConversationId as string | undefined;
-        const zAccId = ((convForSend.metadata as any)?.zernioAccountId as string | undefined) || (convForSend as any).instanceName || undefined;
-        if (!zConvId) {
-          console.error("[SendMedia] Zernio sem zernioConversationId — não é possível enviar mídia");
-        } else {
-          const { zernioSendMedia } = await import("../zernioService");
-          const attType = input.mediaType === "image" ? "image" : input.mediaType === "video" ? "video" : "audio";
-          // Áudio de voz precisa ser .ogg opus → usa a versão convertida (whatsappAudioUrl)
-          const urlToSend = input.mediaType === "audio" ? (whatsappAudioUrl || mediaUrl) : mediaUrl;
-          zernioSendMedia(zConvId, urlToSend, attType as any, zAccId, input.caption, input.mediaType === "audio")
-            .then((r) => console.log(`[SendMedia] ${r.success ? "✅" : "❌"} Zernio ${input.mediaType}:`, r.error || r.messageId))
-            .catch((err) => console.error(`[SendMedia] ❌ Zernio ${input.mediaType} falhou:`, err));
-        }
-        return message;
-      }
-
-      // === ENVIO POR NÚMERO OFICIAL ADICIONAL (multi-número) ===
-      if (convForSend?.channel === "whatsapp" && (convForSend as any).instanceName && convForSend.phone) {
-        const { sendMediaFromNumber } = await import("../whatsappMultiNumber");
-        const urlToSend = input.mediaType === "audio" ? (whatsappAudioUrl || mediaUrl) : mediaUrl;
-        sendMediaFromNumber((convForSend as any).instanceName, convForSend.phone, urlToSend, input.mediaType, input.caption)
-          .then((r) => console.log(`[SendMedia] ${r.success ? "✅" : "❌"} Oficial ${input.mediaType}:`, r.error || r.messageId))
-          .catch((err) => console.error(`[SendMedia] ❌ Oficial ${input.mediaType} falhou:`, err));
-        return message;
-      }
-
-      // === SEND TO WHATSAPP (oficial) ===
-      if (isWhatsAppConfigured()) {
-        const conv = convForSend;
-        console.log(`[SendMedia] WhatsApp configured. Conv: ${conv?.id}, channel: ${conv?.channel}, phone: ${conv?.phone}`);
-
-        if (conv && conv.channel === "whatsapp" && conv.phone) {
+      try {
+        if (convForSend?.channel === "evolution" && (convForSend as any).instanceName && convForSend.phone) {
+          const { evolutionSendMedia, evolutionSendAudio } = await import("../evolutionService");
+          const meta = (convForSend.metadata as any) || {};
+          const toJid = (meta.evolutionLidJid as string) || (meta.evolutionRemoteJid as string) || convForSend.phone;
+          const instName = (convForSend as any).instanceName as string;
+          const r = input.mediaType === "audio"
+            ? await evolutionSendAudio(instName, toJid, whatsappAudioUrl || mediaUrl)
+            : await evolutionSendMedia(instName, toJid, mediaUrl, input.mediaType, input.caption, input.fileName);
+          sendRes = { success: true, messageId: (r as any)?.key?.id ? `evo_${(r as any).key.id}` : undefined };
+        } else if (convForSend?.channel === "zernio") {
+          const zConvId = (convForSend.metadata as any)?.zernioConversationId as string | undefined;
+          const zAccId = ((convForSend.metadata as any)?.zernioAccountId as string | undefined) || (convForSend as any).instanceName || undefined;
+          if (!zConvId) {
+            sendRes = { success: false, error: "Zernio sem zernioConversationId" };
+          } else {
+            const { zernioSendMedia } = await import("../zernioService");
+            const attType = input.mediaType === "image" ? "image" : input.mediaType === "video" ? "video" : input.mediaType === "document" ? "file" : "audio";
+            const urlToSend = input.mediaType === "audio" ? (whatsappAudioUrl || mediaUrl) : mediaUrl;
+            sendRes = await zernioSendMedia(zConvId, urlToSend, attType as any, zAccId, input.caption, input.mediaType === "audio");
+          }
+        } else if (convForSend?.channel === "whatsapp" && (convForSend as any).instanceName && convForSend.phone) {
+          if (input.mediaType === "audio" && (audioConversionFailed || (isWebmAudio(input.mimeType) && !whatsappAudioUrl))) {
+            sendRes = { success: false, error: "Falha ao converter áudio para OGG/Opus (WhatsApp não aceita webm)" };
+          } else {
+            const { sendMediaFromNumber } = await import("../whatsappMultiNumber");
+            const urlToSend = input.mediaType === "audio" ? (whatsappAudioUrl || mediaUrl) : mediaUrl;
+            sendRes = await sendMediaFromNumber(
+              (convForSend as any).instanceName,
+              convForSend.phone,
+              urlToSend,
+              input.mediaType,
+              input.caption,
+              input.fileName,
+            );
+          }
+        } else if (isWhatsAppConfigured() && convForSend?.channel === "whatsapp" && convForSend.phone) {
           if (input.mediaType === "image") {
-            console.log(`[SendMedia] Sending image to WhatsApp: phone=${conv.phone}, URL=${mediaUrl}`);
-            sendImageMessage(conv.phone, mediaUrl, input.caption).then((result) => {
-              console.log(`[SendMedia] WhatsApp image result:`, JSON.stringify(result));
-            }).catch((err) => {
-              console.error("[WhatsApp] Failed to send agent image:", err);
-            });
-
+            sendRes = await sendImageMessage(convForSend.phone, mediaUrl, input.caption);
           } else if (input.mediaType === "video") {
-            console.log(`[SendMedia] Sending video to WhatsApp: phone=${conv.phone}, URL=${mediaUrl}`);
-            sendVideoMessage(conv.phone, mediaUrl, input.caption).then((result) => {
-              console.log(`[SendMedia] WhatsApp video result:`, JSON.stringify(result));
-            }).catch((err) => {
-              console.error("[WhatsApp] Failed to send agent video:", err);
-            });
-
+            sendRes = await sendVideoMessage(convForSend.phone, mediaUrl, input.caption);
+          } else if (input.mediaType === "document") {
+            sendRes = await sendDocumentMessage(convForSend.phone, mediaUrl, input.fileName || "documento.pdf", input.caption);
           } else if (input.mediaType === "audio") {
-            // STRICT RULE: Never send webm to WhatsApp
-            if (audioConversionFailed) {
-              console.error(`[SendMedia] ❌ BLOCKED: Audio NOT sent to WhatsApp because conversion failed`);
-              console.error(`[SendMedia] ❌ Original format ${input.mimeType} is not accepted by WhatsApp`);
-            } else if (isWebmAudio(input.mimeType) && !whatsappAudioUrl) {
-              console.error(`[SendMedia] ❌ BLOCKED: webm audio cannot be sent to WhatsApp without conversion`);
+            if (audioConversionFailed || (isWebmAudio(input.mimeType) && !whatsappAudioUrl)) {
+              sendRes = { success: false, error: "Falha ao converter áudio para OGG/Opus" };
             } else {
-              // Use converted ogg URL, or original if it's already in a WhatsApp-compatible format
               const audioUrlForWhatsApp = whatsappAudioUrl || mediaUrl;
-              const finalMime = whatsappAudioUrl ? "audio/ogg" : input.mimeType;
-              console.log(`[SendMedia] Sending audio to WhatsApp:`);
-              console.log(`[SendMedia]   Phone: ${conv.phone}`);
-              console.log(`[SendMedia]   URL: ${audioUrlForWhatsApp}`);
-              console.log(`[SendMedia]   MIME: ${finalMime}`);
-              console.log(`[SendMedia]   Was converted: ${!!whatsappAudioUrl}`);
-
-              // Pass the buffer for direct upload to WhatsApp Media API (recommended)
-              sendAudioMessage(conv.phone, audioUrlForWhatsApp, whatsappAudioBuffer || undefined).then((result) => {
-                console.log(`[SendMedia] ✅ WhatsApp audio result:`, JSON.stringify(result));
-              }).catch((err) => {
-                console.error(`[WhatsApp] ❌ Failed to send agent audio:`, err);
-              });
+              sendRes = await sendAudioMessage(convForSend.phone, audioUrlForWhatsApp, whatsappAudioBuffer || undefined);
             }
           }
         }
-      } else {
-        console.log(`[SendMedia] WhatsApp not configured, skipping delivery`);
+      } catch (err: any) {
+        sendRes = { success: false, error: err?.message || "Erro ao enviar mídia" };
       }
 
-      return message;
+      if (sendRes.success) {
+        if (sendRes.messageId && message) {
+          await updateMessageExternalId(message.id, sendRes.messageId).catch(() => {});
+        }
+      } else {
+        const errMsg = sendRes.error || "Falha ao entregar mídia";
+        console.error(`[SendMedia] ❌ Entrega falhou (${convForSend?.channel}): ${errMsg}`);
+        const db = await getDb();
+        if (db && message) {
+          const { messages: msgTable } = await import("../../drizzle/schema");
+          await db.update(msgTable).set({ status: "failed", deliveryError: errMsg }).where(eq(msgTable.id, message.id)).catch(() => {});
+          emitMessageStatusUpdate(input.conversationId, {
+            messageId: message.id,
+            externalId: message.externalId || `local-${message.id}`,
+            status: "failed",
+            deliveryError: errMsg,
+          });
+        }
+        if (errMsg.includes("131047") || errMsg.toLowerCase().includes("re-engagement") || errMsg.toLowerCase().includes("24 hour")) {
+          await setWindowExpired(input.conversationId, true).catch(() => {});
+          emitConversationUpdate(input.conversationId, { windowExpired: 1 });
+        }
+      }
+
+      return { ...message, deliveryStatus: sendRes.success ? "sent" : "failed", deliveryError: sendRes.error || null };
     }),
 });

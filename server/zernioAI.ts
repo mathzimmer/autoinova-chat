@@ -12,6 +12,7 @@ import { processAIMessage } from "./ai";
 import { zernioReply, zernioSendMedia, zernioSendButtons, zernioSendList } from "./zernioService";
 import { emitNewMessage, emitTypingIndicator } from "./socket";
 import { getDebounceDelay } from "./messageDebounce";
+import { registerDebounceCanceller, isGlobalAiEnabled, isPhoneBlocklisted } from "./coexistence";
 
 const BOT_NAME = "Auto Inova - IA";
 
@@ -20,6 +21,15 @@ const BOT_NAME = "Auto Inova - IA";
 // o fluxo 3x → saudação/carro/imagens repetidos. Agrupamos as mensagens numa
 // janela curta e disparamos o processamento UMA vez com o texto combinado.
 const zernioBuffers = new Map<number, { timer: ReturnType<typeof setTimeout>; parts: string[] }>();
+
+export function cancelZernioDebounce(conversationId: number): void {
+  const existing = zernioBuffers.get(conversationId);
+  if (existing) {
+    clearTimeout(existing.timer);
+    zernioBuffers.delete(conversationId);
+  }
+}
+registerDebounceCanceller(cancelZernioDebounce);
 
 export function runZernioAI(conversationId: number, customerMessage: string): void {
   const delay = getDebounceDelay();
@@ -107,11 +117,15 @@ async function processZernioConversation(conversationId: number, customerMessage
       }
     }
 
+    // Freio de emergência global + blocklist
+    if (!(await isGlobalAiEnabled())) return;
+    if (await isPhoneBlocklisted(conv.phone)) return;
+
     // IA "livre" só entra se: aiActive E a conexão permitir (IA automática ligada) OU
     // a IA foi escolhida explicitamente (fluxo/atendente). Nunca mais "globalmente".
     const freshConv = await getConversationById(conversationId);
     const { isConnectionAiAllowed } = await import("./db");
-    if (!freshConv?.aiActive || !(await isConnectionAiAllowed(freshConv))) return;
+    if (!freshConv?.aiActive || freshConv.routingState === "human" || !(await isConnectionAiAllowed(freshConv))) return;
 
     // ── 2) Seleção de agente (nó do fluxo → fixado → instância → canal → padrão) ──
     let flowAiOptions: { agentId?: number | null; flowInstruction?: string; onlyTools?: string[]; flowPrompt?: string } | undefined;

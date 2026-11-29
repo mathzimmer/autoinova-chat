@@ -126,6 +126,7 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
   const [videoCaption, setVideoCaption] = useState("");
   const [isSendingVideo, setIsSendingVideo] = useState(false);
   const videoInputRef = useRef<HTMLInputElement>(null);
+  const docInputRef = useRef<HTMLInputElement>(null);
 
   // Emoji picker (input)
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
@@ -210,7 +211,7 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
   );
   const sendTemplateMutation = trpc.whatsappTemplate.send.useMutation({
     onSuccess: () => {
-      toast.success("Template enviado com sucesso! Janela de 24h reaberta.");
+      toast.success("Template enviado! A janela de 24h reabre assim que o cliente responder.");
       setShowTemplateDialog(false);
       setSelectedTemplate("");
       setTemplateParams([]);
@@ -221,11 +222,12 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
 
   const isWindowExpired = useMemo(() => {
     if (!conversation) return false;
-    // Instâncias Evolution não têm janela de 24h (API não-oficial)
-    if ((conversation as any).channel === "evolution") return false;
+    // Instâncias Evolution e Instagram/Facebook não usam a regra de template WhatsApp 24h
+    const ch = (conversation as any).channel;
+    if (ch === "evolution" || ch === "instagram" || ch === "facebook") return false;
     if ((conversation as any).windowExpired) return true;
     const lastCustomerMsg = (conversation as any).lastCustomerMessageAt;
-    if (!lastCustomerMsg) return false;
+    if (!lastCustomerMsg) return true; // conversa nova sem resposta do cliente exige template na API Oficial
     const elapsed = Date.now() - Number(lastCustomerMsg);
     return elapsed > 24 * 60 * 60 * 1000;
   }, [conversation]);
@@ -417,13 +419,16 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
   useEffect(() => {
     if (!socket) return;
     const onNewMessage = () => { refetchMessages(); };
+    const onMessageStatus = () => { refetchMessages(); };
     const onTyping = (data: { isTyping: boolean; senderName: string }) => {
       setTypingUser(data.isTyping ? data.senderName : null);
     };
     socket.on("new_message", onNewMessage);
+    socket.on("message_status", onMessageStatus);
     socket.on("typing", onTyping);
     return () => {
       socket.off("new_message", onNewMessage);
+      socket.off("message_status", onMessageStatus);
       socket.off("typing", onTyping);
     };
   }, [socket, refetchMessages]);
@@ -478,6 +483,15 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
     prevMsgCountRef.current = 0;
     setHasNewMessages(false);
     setReplyToMessage(null);
+    // Limpa rascunhos/anexos ao trocar de conversa (evita enviar conteúdo do cliente anterior)
+    setNewMessage("");
+    setNoteMode(false);
+    setImagePreviews([]);
+    setImageCaption("");
+    setVideoPreview(null);
+    setVideoCaption("");
+    setSelectedPhotos([]);
+    if (inputRef.current) inputRef.current.style.height = "auto";
     // Cursor já no campo de mensagem ao abrir a conversa
     setTimeout(() => inputRef.current?.focus(), 120);
   }, [conversationId]);
@@ -684,23 +698,58 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
     setTimeout(() => { input.focus(); input.setSelectionRange(start + emoji.length, start + emoji.length); }, 0);
   };
 
-  // ---- Audio recording ----
+  // ---- Document/PDF upload ----
+  const handleDocumentSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = "";
+    if (file.size > MAX_FILE_SIZE) {
+      toast.error("O tamanho máximo para documento é 16MB.");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => toast.error("Falha ao ler o documento.");
+    reader.onload = () => {
+      const base64 = (reader.result as string).split(",")[1];
+      toast.info(`Enviando ${file.name}...`);
+      sendMediaMutation.mutate({
+        conversationId,
+        mediaType: "document",
+        base64Data: base64,
+        mimeType: file.type || "application/pdf",
+        fileName: file.name,
+      });
+    };
+    reader.readAsDataURL(file);
+  };
+
+  // ---- Audio recording (com fallback Safari/iOS) ----
   const startRecording = useCallback(async () => {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mediaRecorder = new MediaRecorder(stream, {
-        mimeType: MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : "audio/webm",
-      });
+      const preferredMime =
+        typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+          ? "audio/webm;codecs=opus"
+          : typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported("audio/webm")
+            ? "audio/webm"
+            : typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported("audio/mp4")
+              ? "audio/mp4"
+              : "";
+      const mediaRecorder = preferredMime
+        ? new MediaRecorder(stream, { mimeType: preferredMime })
+        : new MediaRecorder(stream);
+      const actualMime = preferredMime || mediaRecorder.mimeType || "audio/webm";
+      const fileExt = actualMime.includes("mp4") ? "m4a" : "webm";
       audioChunksRef.current = [];
       mediaRecorderRef.current = mediaRecorder;
       mediaRecorder.ondataavailable = (e) => { if (e.data.size > 0) audioChunksRef.current.push(e.data); };
       mediaRecorder.onstop = () => {
         stream.getTracks().forEach(t => t.stop());
-        const audioBlob = new Blob(audioChunksRef.current, { type: "audio/webm" });
-        console.log(`[Audio] Gravação finalizada: ${audioBlob.size} bytes em ${audioChunksRef.current.length} chunks`);
+        const audioBlob = new Blob(audioChunksRef.current, { type: actualMime });
+        console.log(`[Audio] Gravação finalizada: ${audioBlob.size} bytes em ${audioChunksRef.current.length} chunks (${actualMime})`);
         if (audioBlob.size > MAX_FILE_SIZE) { toast.error("O tamanho máximo é 16MB."); return; }
         if (audioBlob.size < 1000) {
-          toast.error("O microfone não capturou áudio (gravação vazia). Verifique nas Configurações do macOS > Privacidade > Microfone se o navegador tem acesso, e o dispositivo de entrada correto.");
+          toast.error("O microfone não capturou áudio (gravação vazia). Verifique nas Configurações > Privacidade > Microfone se o navegador tem acesso.");
           return;
         }
         const reader = new FileReader();
@@ -711,7 +760,7 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
           toast.info("Enviando áudio...");
           sendMediaMutation.mutate({
             conversationId, mediaType: "audio", base64Data: base64,
-            mimeType: "audio/webm", fileName: "voice-message.webm",
+            mimeType: actualMime, fileName: `voice-message.${fileExt}`,
           });
         };
         reader.readAsDataURL(audioBlob);
@@ -1366,6 +1415,7 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
         {/* Hidden file inputs */}
         <input ref={fileInputRef} type="file" accept="image/*" multiple className="hidden" onChange={handleImageSelect} />
         <input ref={videoInputRef} type="file" accept="video/*" className="hidden" onChange={handleVideoSelect} />
+        <input ref={docInputRef} type="file" accept=".pdf,.doc,.docx,.xls,.xlsx,.txt,application/pdf" className="hidden" onChange={handleDocumentSelect} />
 
         {/* Quick replies dropdown ("/") */}
         {filteredQuickReplies.length > 0 && (
@@ -1451,22 +1501,25 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
           </div>
         ) : (
           <div className="flex items-end gap-2">
-            <Button variant="ghost" size="icon" onClick={() => setShowEmojiPicker(v => !v)} disabled={isSending} className="shrink-0 text-[#54656f] hover:text-[#111b21] hover:bg-[#e9edef]" title="Emojis">
+            <Button variant="ghost" size="icon" onClick={() => setShowEmojiPicker(v => !v)} disabled={isSending || (isWindowExpired && !noteMode)} className="shrink-0 text-[#54656f] hover:text-[#111b21] hover:bg-[#e9edef]" title="Emojis">
               <Smile className="h-5 w-5" />
             </Button>
-            <Button variant="ghost" size="icon" onClick={() => fileInputRef.current?.click()} disabled={isSending} className="shrink-0 text-[#54656f] hover:text-[#111b21] hover:bg-[#e9edef]" title="Enviar imagens">
+            <Button variant="ghost" size="icon" onClick={() => fileInputRef.current?.click()} disabled={isSending || isWindowExpired} className="shrink-0 text-[#54656f] hover:text-[#111b21] hover:bg-[#e9edef]" title="Enviar imagens">
               <ImagePlus className="h-5 w-5" />
             </Button>
-            <Button variant="ghost" size="icon" onClick={() => videoInputRef.current?.click()} disabled={isSending} className="shrink-0 text-[#54656f] hover:text-[#111b21] hover:bg-[#e9edef]" title="Enviar vídeo">
+            <Button variant="ghost" size="icon" onClick={() => videoInputRef.current?.click()} disabled={isSending || isWindowExpired} className="shrink-0 text-[#54656f] hover:text-[#111b21] hover:bg-[#e9edef]" title="Enviar vídeo">
               <Video className="h-5 w-5" />
             </Button>
-            <Button variant="ghost" size="icon" onClick={startRecording} disabled={isSending} className="shrink-0 text-[#54656f] hover:text-[#111b21] hover:bg-[#e9edef]" title="Gravar áudio">
+            <Button variant="ghost" size="icon" onClick={() => docInputRef.current?.click()} disabled={isSending || isWindowExpired} className="shrink-0 text-[#54656f] hover:text-[#111b21] hover:bg-[#e9edef]" title="Enviar PDF ou documento">
+              <FileText className="h-5 w-5" />
+            </Button>
+            <Button variant="ghost" size="icon" onClick={startRecording} disabled={isSending || isWindowExpired} className="shrink-0 text-[#54656f] hover:text-[#111b21] hover:bg-[#e9edef]" title="Gravar áudio">
               <Mic className="h-5 w-5" />
             </Button>
             <Button
               variant="ghost" size="icon"
               onClick={() => { setShowVehiclePhotosDialog(true); }}
-              disabled={isSending}
+              disabled={isSending || isWindowExpired}
               className="shrink-0 text-[#54656f] hover:text-[#111b21] hover:bg-[#e9edef]"
               title="Enviar fotos de um veículo do estoque"
             >
@@ -1525,6 +1578,7 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
             <textarea
               ref={inputRef}
               value={newMessage}
+              disabled={isWindowExpired && !noteMode}
               onChange={e => {
                 setNewMessage(e.target.value);
                 // Auto-grow: cresce com o conteúdo até ~7 linhas
@@ -1534,8 +1588,14 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
               }}
               onKeyDown={handleKeyDown}
               rows={1}
-              placeholder={noteMode ? "Escreva uma nota interna..." : "Digite uma mensagem ou / para respostas rápidas"}
-              className={`flex-1 border-0 text-sm text-[#111b21] placeholder:text-[#54656f] rounded-lg px-3 py-2.5 outline-none resize-none leading-5 max-h-40 overflow-y-auto ${noteMode ? "bg-[#fde68a]" : "bg-[#e9edef]"}`}
+              placeholder={
+                noteMode
+                  ? "Escreva uma nota interna..."
+                  : isWindowExpired
+                    ? "Janela de 24h fechada — clique em Enviar Template acima ou ative Nota interna"
+                    : "Digite uma mensagem ou / para respostas rápidas"
+              }
+              className={`flex-1 border-0 text-sm text-[#111b21] placeholder:text-[#54656f] rounded-lg px-3 py-2.5 outline-none resize-none leading-5 max-h-40 overflow-y-auto disabled:opacity-60 disabled:cursor-not-allowed ${noteMode ? "bg-[#fde68a]" : "bg-[#e9edef]"}`}
               style={{ scrollbarWidth: "thin" }}
             />
             {!noteMode && (
@@ -1551,7 +1611,7 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
             )}
             <Button
               onClick={handleSend}
-              disabled={!newMessage.trim() || isSending}
+              disabled={!newMessage.trim() || isSending || (isWindowExpired && !noteMode)}
               size="icon"
               className={`shrink-0 rounded-full text-white disabled:bg-[#e9edef] disabled:text-[#54656f] ${noteMode ? "bg-amber-500 hover:bg-amber-500/90" : "bg-[#00a884] hover:bg-[#00a884]/90"}`}
             >

@@ -270,7 +270,7 @@ export async function mirrorEvolutionMessage(params: {
       metadata: { evolutionRemoteJid: params.remoteJid, ...(lidJid ? { evolutionLidJid: lidJid } : {}) },
       status: "open",
       aiActive: await getConnectionAiAuto(`evolution:${params.instanceName}`), // IA automática só se a conexão estiver marcada
-      unreadCount: isInbound ? 1 : 0,
+      unreadCount: 0, // createMessage logo abaixo soma +1 quando inbound
       lastMessageAt: params.timestamp,
       lastCustomerMessageAt: isInbound ? params.timestamp : null,
       lastMessagePreview: preview,
@@ -297,7 +297,6 @@ export async function mirrorEvolutionMessage(params: {
       ...(phoneUpgrade ? { phone: bestPhone } : {}),
       ...(bestName && nameIsPlaceholder ? { contactName: bestName } : {}),
       ...(isInbound ? {
-        unreadCount: (conv.unreadCount || 0) + 1,
         lastCustomerMessageAt: params.timestamp,
       } : {}),
       updatedAt: new Date(),
@@ -608,7 +607,7 @@ export async function mirrorOfficialMessage(params: {
       metadata: { officialPhoneNumberId: params.phoneNumberId },
       status: "open",
       aiActive: await getConnectionAiAuto(`official:${params.phoneNumberId}`), // IA automática só se a conexão estiver marcada
-      unreadCount: isInbound ? 1 : 0,
+      unreadCount: 0, // createMessage logo abaixo soma +1 quando inbound
       lastMessageAt: params.timestamp,
       lastCustomerMessageAt: isInbound ? params.timestamp : null,
       lastMessagePreview: preview,
@@ -620,17 +619,27 @@ export async function mirrorOfficialMessage(params: {
       lastMessageAt: params.timestamp,
       lastMessagePreview: preview,
       ...(bestName && nameIsPlaceholder ? { contactName: bestName } : {}),
-      ...(isInbound ? { unreadCount: (conv.unreadCount || 0) + 1, lastCustomerMessageAt: params.timestamp } : {}),
+      ...(isInbound ? { lastCustomerMessageAt: params.timestamp } : {}),
       updatedAt: new Date(),
     }).where(eq(conversations.id, conv.id));
   }
 
-  // Dedupe de eco (mensagens enviadas pelo próprio CRM)
+  // Dedupe de eco (mensagens enviadas pelo próprio CRM nos últimos 2 minutos sem externalId ainda gravado).
+  // Janela temporal impede engolir respostas curtas ("Ok", "Sim") ou 2 fotos seguidas do vendedor no celular.
   if (!isInbound && conv) {
     const recent = await db.select().from(messages)
       .where(and(eq(messages.conversationId, conv.id), inArray(messages.senderType, ["agent", "bot"] as any)))
       .orderBy(desc(messages.id)).limit(8);
-    const dup = recent.find(r => (r.content || "") === (params.content || "") && (!r.externalId || r.externalId !== params.externalId));
+    const nowMs = Date.now();
+    const isMedia = !!params.messageType && params.messageType !== "text";
+    const dup = recent.find(r => {
+      if (r.externalId) return false; // já possui wamid próprio → mensagem distinta
+      const ageMs = r.createdAt ? Math.abs(nowMs - new Date(r.createdAt).getTime()) : Infinity;
+      if (ageMs > 120_000) return false;
+      return isMedia
+        ? r.messageType === params.messageType
+        : (r.content || "").trim() === (params.content || "").trim();
+    });
     if (dup) {
       if (params.externalId && !dup.externalId) { try { await updateMessageExternalId(dup.id, params.externalId); } catch { /* noop */ } }
       return { conversationId: conv.id, message: dup, isDuplicate: true };
@@ -772,7 +781,7 @@ export async function mirrorZernioMessage(params: {
       },
       status: "open",
       aiActive: await getConnectionAiAuto(`zernio:${params.accountId}`), // IA automática só se a conexão estiver marcada
-      unreadCount: isInbound ? 1 : 0,
+      unreadCount: 0, // createMessage logo abaixo soma +1 quando inbound
       lastMessageAt: params.timestamp,
       lastCustomerMessageAt: isInbound ? params.timestamp : null,
       lastMessagePreview: preview,
@@ -791,7 +800,6 @@ export async function mirrorZernioMessage(params: {
       lastMessageAt: params.timestamp,
       lastMessagePreview: preview,
       ...(isInbound ? {
-        unreadCount: (conv.unreadCount || 0) + 1,
         lastCustomerMessageAt: params.timestamp,
       } : {}),
     };
@@ -809,10 +817,9 @@ export async function mirrorZernioMessage(params: {
     }).where(eq(conversations.id, conv.id));
   }
 
-  // Dedupe de ECO: quando enviamos pelo CRM (zernioReply), o Zernio devolve um
-  // message.sent com id próprio → o dedupe por externalId não pega. Casamos por
-  // conteúdo entre as ÚLTIMAS mensagens de saída (por id, sem depender de horário —
-  // o timestamp do banco é naive e a conta de tempo é pouco confiável).
+  // Dedupe de ECO (janela de 2 minutos): quando enviamos pelo CRM (zernioReply), o
+  // Zernio devolve um message.sent com id próprio. Restringimos a 2 min para não
+  // descartar respostas curtas repetidas ("Sim", "Ok") ou 2 fotos enviadas pelo celular.
   if (!isInbound && conv) {
     const recent = await db.select().from(messages)
       .where(and(
@@ -820,17 +827,15 @@ export async function mirrorZernioMessage(params: {
         inArray(messages.senderType, ["agent", "bot"] as any),
       ))
       .orderBy(desc(messages.id)).limit(8);
-    // Casa o eco com a mensagem que o CRM acabou de enviar. Para MÍDIA o texto não
-    // bate ("[Mensagem de voz]" no CRM vs "[Áudio]" no eco) → casamos pelo TIPO;
-    // para texto, pelo conteúdo. Só NÃO casa se for exatamente a mesma mensagem já
-    // registrada (mesmo externalId) — algumas rotas (fotos do estoque) já salvam um
-    // externalId próprio no envio, e mesmo assim o Zernio devolve um eco com id novo.
+    const nowMs = Date.now();
     const isMedia = !!params.messageType && params.messageType !== "text";
     const dup = recent.find(r => {
       if (params.externalId && r.externalId === params.externalId) return false;
+      const ageMs = r.createdAt ? Math.abs(nowMs - new Date(r.createdAt).getTime()) : Infinity;
+      if (ageMs > 120_000) return false;
       return isMedia
-        ? r.messageType === params.messageType
-        : (r.content || "") === (params.content || "");
+        ? r.messageType === params.messageType && !r.externalId
+        : (r.content || "").trim() === (params.content || "").trim();
     });
     if (dup) {
       if (params.externalId && !dup.externalId) {
@@ -982,18 +987,19 @@ export async function createMessage(data: InsertMessage) {
     } catch { /* ignore fallback */ }
   }
 
-  const result = await db.insert(messages).values(insertData).returning({ id: messages.id });
-  const id = result[0].id;
-  const msg = await db.select().from(messages).where(eq(messages.id, id)).limit(1);
-  // Update conversation's last message
-  await db.update(conversations).set({
-    lastMessageAt: Date.now(),
-    lastMessagePreview: data.content.substring(0, 200),
-    unreadCount: data.senderType === "customer"
-      ? sql`${conversations.unreadCount} + 1`
-      : sql`${conversations.unreadCount}`,
-  }).where(eq(conversations.id, data.conversationId));
-  return msg[0];
+  const result = await db.insert(messages).values(insertData).returning();
+  const insertedMsg = result[0];
+  // Notas internas não devem sobrescrever o preview nem reordenar o Inbox
+  if (data.senderType !== "internal") {
+    await db.update(conversations).set({
+      lastMessageAt: Date.now(),
+      lastMessagePreview: data.content.substring(0, 200),
+      unreadCount: data.senderType === "customer"
+        ? sql`${conversations.unreadCount} + 1`
+        : sql`${conversations.unreadCount}`,
+    }).where(eq(conversations.id, data.conversationId));
+  }
+  return insertedMsg;
 }
 
 export async function getMessageByExternalId(externalId: string) {
@@ -1820,7 +1826,23 @@ export async function createTeamNotification(data: {
 }) {
   const db = await getDb();
   if (!db) return;
-  await db.insert(teamNotifications).values(data);
+  const rows = await db.insert(teamNotifications).values(data).returning();
+  const created = rows[0];
+  if (created) {
+    try {
+      const { emitNotification } = await import("./socket");
+      emitNotification(data.userId, created);
+    } catch { /* best-effort */ }
+  }
+  return created;
+}
+
+export async function markSingleNotificationAsRead(notificationId: number, userId: number) {
+  const db = await getDb();
+  if (!db) return;
+  await db.update(teamNotifications)
+    .set({ read: true })
+    .where(and(eq(teamNotifications.id, notificationId), eq(teamNotifications.userId, userId)));
 }
 
 export async function listTeamNotifications(userId: number, unreadOnly = false) {
@@ -1848,7 +1870,7 @@ export async function getUnreadNotificationCount(userId: number) {
   const result = await db.select({ count: sql<number>`count(*)` })
     .from(teamNotifications)
     .where(and(eq(teamNotifications.userId, userId), eq(teamNotifications.read, false)));
-  return result[0]?.count ?? 0;
+  return Number(result[0]?.count ?? 0);
 }
 
 
@@ -2548,6 +2570,46 @@ export async function assignSellerRoundRobin(
     customerName: opts?.contactName || lead?.name || null,
     status: "pending",
   });
+
+  // Vincula seller -> teamMember (por telefone últimos 8 dígitos ou nome) para
+  // atualizar conversations.assignedTo, leads.ownerId e notificar no Sino do CRM.
+  try {
+    const db = await getDb();
+    if (db) {
+      const members = await getActiveTeamMembers();
+      const sellerDigits = String(seller.phone || "").replace(/\D/g, "");
+      const sellerTail = sellerDigits.length >= 8 ? sellerDigits.slice(-8) : "";
+      const sellerNormName = String(seller.name || "").trim().toLowerCase();
+      const matched = members.find((m: any) => {
+        const mDigits = String(m.whatsapp || "").replace(/\D/g, "");
+        if (sellerTail && mDigits.length >= 8 && mDigits.slice(-8) === sellerTail) return true;
+        return sellerNormName && String(m.name || "").trim().toLowerCase() === sellerNormName;
+      });
+      if (matched) {
+        await db.update(conversations)
+          .set({ assignedTo: matched.id, updatedAt: new Date() })
+          .where(eq(conversations.id, conversationId));
+        if (lead?.id) {
+          await db.update(leads)
+            .set({ ownerId: matched.id, updatedAt: new Date() })
+            .where(eq(leads.id, lead.id));
+        }
+        const usr = await getUserByOpenId(`team_member_${matched.id}`).catch(() => null);
+        await createTeamNotification({
+          userId: usr?.id || matched.id,
+          type: "lead_assigned",
+          title: `🔔 Novo lead atribuído: ${opts?.contactName || lead?.name || opts?.phone || "Cliente"}`,
+          message: lead?.vehicleInterest
+            ? `Interesse: ${lead.vehicleInterest} (${storeLocation})`
+            : `Lead encaminhado para você (${storeLocation}).`,
+          conversationId,
+        });
+      }
+    }
+  } catch (e) {
+    console.error("[AssignSeller] vínculo seller->teamMember falhou:", e);
+  }
+
   return { seller, storeLocation };
 }
 

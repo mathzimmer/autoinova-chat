@@ -723,11 +723,6 @@ async function sendSellerNotification(
 ): Promise<{ success: boolean; messageId?: string; error?: string; message?: string }> {
   const { accessToken, phoneNumberId } = getConfig();
 
-  if (!accessToken || !phoneNumberId) {
-    console.warn("[WhatsApp] Not configured. Seller notification not sent to:", sellerPhone);
-    return { success: false, error: "WhatsApp API not configured" };
-  }
-
   try {
     // Telefone pro vendedor: sem o 55 e com o 9º dígito (ex: 51997566259).
     const { formatPhoneBRDisplay } = await import("@shared/phone");
@@ -794,8 +789,11 @@ async function sendSellerNotification(
     if (notifyPnid) {
       const { sendTextFromNumber } = await import("./whatsappMultiNumber");
       textResult = await sendTextFromNumber(notifyPnid, sellerPhone, message);
-    } else {
+    } else if (accessToken && phoneNumberId) {
       textResult = await sendTextMessage(sellerPhone, message);
+    } else {
+      console.warn("[WhatsApp] Nenhum canal de notificação (Evolution, número oficial ou Matriz) configurado para avisar vendedor:", sellerPhone);
+      return { success: false, error: "Nenhum canal configurado para notificar vendedor", message };
     }
     if (textResult.success) {
       console.log(`[WhatsApp] Seller notification enviada por TEXTO a ${sellerPhone}, ID: ${textResult.messageId}`);

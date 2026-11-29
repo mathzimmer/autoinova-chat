@@ -51,8 +51,18 @@ export async function setAgentV2Channel(kind: "evolution" | "zernio", id: string
 
 /** Roda um turno do agentV2 numa conversa e envia pelo `sender` do canal. */
 export async function respondAgentV2Generic(conversationId: number, sender: AgentV2Sender): Promise<void> {
+  const { isGlobalAiEnabled, isPhoneBlocklisted } = await import("./coexistence");
+  if (!(await isGlobalAiEnabled())) return;
+
   const conv = await getConversationById(conversationId);
   if (!conv) return;
+  if (await isPhoneBlocklisted(conv.phone)) return;
+
+  // Respeita humano em coexistência, IA pausada ou handoff já concluído
+  const meta = ((conv.metadata as Record<string, unknown>) || {});
+  if (conv.routingState === "human" || conv.routingState === "handed_off") return;
+  if (conv.aiActive === false) return;
+  if (meta.handedOffAt) return;
 
   const recent = await listMessages(conversationId, 40);
   const ordered = [...recent].sort((a: any, b: any) => (a.id || 0) - (b.id || 0));

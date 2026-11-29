@@ -161,16 +161,16 @@ export default function ConversationPanel({ conversationId }: Props) {
   const [leadStatus, setLeadStatus] = useState("qualifying");
 
   useEffect(() => {
-    if (conversation) {
+    if (conversation && !editingContact) {
       setContactName(conversation.contactName || "");
       setContactPhone(conversation.phone || "");
       setContactEmail((conversation as any).contactEmail || "");
       setContactNotes((conversation as any).contactNotes || "");
     }
-  }, [conversation]);
+  }, [conversation, editingContact]);
 
   useEffect(() => {
-    if (lead) {
+    if (lead && !editingLead) {
       setLeadIntention(lead.intention || "");
       setLeadVehicleInterest(lead.vehicleInterest || "");
       setLeadVehicleId(lead.vehicleId || null);
@@ -183,7 +183,7 @@ export default function ConversationPanel({ conversationId }: Props) {
       setLeadNotes((lead as any).notes || "");
       setLeadStatus(lead.status || "qualifying");
     }
-  }, [lead]);
+  }, [lead, editingLead]);
 
   const toggleAI = trpc.conversation.toggleAI.useMutation({
     onSuccess: (data) => {

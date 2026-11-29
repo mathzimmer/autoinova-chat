@@ -15,7 +15,9 @@ export const teamRouter = router({
   }),
 
   listAll: adminProcedure.query(async () => {
-    return listTeamMembersAuth();
+    const members = await listTeamMembersAuth();
+    // Nunca expor passwordHash para o frontend
+    return members.map(({ passwordHash: _ph, ...safe }: any) => safe);
   }),
 
   getById: protectedProcedure
@@ -54,6 +56,24 @@ export const teamRouter = router({
     .mutation(async ({ input, ctx }) => {
       const { id, ...updates } = input;
       await updateTeamMember(id, updates);
+      // Sincroniza users.role quando o cargo muda (evita ex-admin manter adminProcedure)
+      if (updates.cargo || updates.name || updates.email) {
+        try {
+          const { getUserByOpenId, upsertUser } = await import("../db");
+          const virtualOpenId = `team_member_${id}`;
+          const existing = await getUserByOpenId(virtualOpenId);
+          if (existing) {
+            await upsertUser({
+              openId: virtualOpenId,
+              ...(updates.name ? { name: updates.name } : {}),
+              ...(updates.email ? { email: updates.email } : {}),
+              ...(updates.cargo ? { role: updates.cargo === "admin" ? "admin" : "user" } : {}),
+            });
+          }
+        } catch (e) {
+          console.error("[Team] falha ao sincronizar users.role:", e);
+        }
+      }
       await createActivityLog({
         userId: ctx.user.id,
         action: "update_team_member",

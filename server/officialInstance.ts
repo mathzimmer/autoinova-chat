@@ -5,100 +5,194 @@
 
 import {
   mirrorOfficialMessage, getConversationById, listMessages, createMessage, getSetting,
+  getMessageByExternalId, updateMessageExternalId,
 } from "./db";
 import { processWhatsAppMedia } from "./media";
 import { getMediaUrl } from "./whatsapp";
 import { processFlowMessage } from "./flowEngine";
 import { processAIMessage } from "./ai";
-import { sendTextFromNumber, sendMediaFromNumber, markAsReadFromNumber, sendButtonsFromNumber, sendListFromNumber } from "./whatsappMultiNumber";
+import { sendTextFromNumber, sendMediaFromNumber, sendButtonsFromNumber, sendListFromNumber, getWhatsappNumberByPhoneNumberId } from "./whatsappMultiNumber";
 import { transcribeAudio } from "./_core/voiceTranscription";
 import { emitNewMessage, emitConversationUpdate, emitTypingIndicator } from "./socket";
+import {
+  claimExternalIdInFlight, releaseExternalIdInFlight,
+  pauseAutomationOnHumanReply, registerDebounceCanceller,
+  isGlobalAiEnabled, isPhoneBlocklisted,
+} from "./coexistence";
 
 const BOT_NAME = "Auto Inova - IA";
 
-/** Processa um webhook da Meta destinado a um número oficial registrado. */
-export async function handleOfficialMessage(body: any, phoneNumberId: string): Promise<boolean> {
-  const value = body?.entry?.[0]?.changes?.[0]?.value;
-  const msg = value?.messages?.[0];
-  if (!msg) return false;
+// Debounce por conversa para números oficiais (evita respostas duplicadas em rajadas)
+const officialTimers = new Map<number, ReturnType<typeof setTimeout>>();
+const officialPending = new Map<number, { parts: string[]; phoneNumberId: string }>();
 
-  const contact = value?.contacts?.[0];
-  const phone = msg.from;
-  const name = contact?.profile?.name || "Cliente";
-  const whatsappMessageId = msg.id;
-
-  let content = "";
-  let messageType: "text" | "audio" | "image" | "document" | "video" = "text";
-  let mediaUrl: string | undefined;
-  let transcript: string | undefined;
-
-  try {
-    if (msg.type === "text") {
-      content = msg.text?.body || "";
-    } else if (msg.type === "audio") {
-      messageType = "audio";
-      const mediaId = msg.audio?.id;
-      const mime = msg.audio?.mime_type;
-      if (mediaId) {
-        const s3 = await processWhatsAppMedia(mediaId, "audio", mime);
-        mediaUrl = s3?.url || (await getMediaUrl(mediaId)) || undefined;
-      }
-      content = "[Mensagem de áudio]";
-      if (mediaUrl) {
-        try {
-          const t = await transcribeAudio({ audioUrl: mediaUrl, language: "pt", prompt: "Transcrever mensagem de voz do cliente sobre veículos e automóveis" });
-          if (t && "text" in t && t.text) { transcript = t.text; content = t.text; }
-        } catch (e) { console.error("[Official] transcrição falhou:", e); }
-      }
-    } else if (msg.type === "image") {
-      messageType = "image";
-      const mediaId = msg.image?.id;
-      const mime = msg.image?.mime_type;
-      if (mediaId) { const s3 = await processWhatsAppMedia(mediaId, "image", mime); mediaUrl = s3?.url; }
-      content = msg.image?.caption || "[Imagem recebida]";
-    } else if (msg.type === "video") {
-      messageType = "video";
-      const mediaId = msg.video?.id;
-      const mime = msg.video?.mime_type;
-      if (mediaId) { const s3 = await processWhatsAppMedia(mediaId, "video" as any, mime); mediaUrl = s3?.url; }
-      content = msg.video?.caption || "[Vídeo recebido]";
-    } else if (msg.type === "document") {
-      messageType = "document";
-      const mediaId = msg.document?.id;
-      const mime = msg.document?.mime_type;
-      if (mediaId) { const s3 = await processWhatsAppMedia(mediaId, "document", mime); mediaUrl = s3?.url; }
-      content = `[Documento: ${msg.document?.filename || "arquivo"}]`;
-    } else if (msg.type === "interactive") {
-      const it = msg.interactive?.type;
-      content = it === "button_reply" ? (msg.interactive?.button_reply?.title || "")
-        : it === "list_reply" ? (msg.interactive?.list_reply?.title || "")
-        : `[Resposta interativa]`;
-    } else {
-      content = `[${msg.type}]`;
-    }
-  } catch (err) {
-    console.error("[Official] erro ao parsear mensagem:", err);
+export function cancelOfficialDebounce(conversationId: number): void {
+  const t = officialTimers.get(conversationId);
+  if (t) {
+    clearTimeout(t);
+    officialTimers.delete(conversationId);
   }
+  officialPending.delete(conversationId);
+}
+registerDebounceCanceller(cancelOfficialDebounce);
 
-  // Auto-leitura DESLIGADA (coexistência: aparecia lida no app + tique azul automático).
-  // if (whatsappMessageId) markAsReadFromNumber(phoneNumberId, whatsappMessageId).catch(() => {});
+async function enqueueOfficialAI(conversationId: number, text: string, phoneNumberId: string): Promise<void> {
+  const cur = officialPending.get(conversationId);
+  if (cur) {
+    if (text) cur.parts.push(text);
+    cur.phoneNumberId = phoneNumberId;
+  } else {
+    officialPending.set(conversationId, { parts: text ? [text] : [], phoneNumberId });
+  }
+  const existing = officialTimers.get(conversationId);
+  if (existing) clearTimeout(existing);
 
-  const result = await mirrorOfficialMessage({
-    phoneNumberId, phone, contactName: name, content, transcript,
-    messageType, direction: "inbound", senderName: name || phone || "Cliente",
-    mediaUrl, externalId: whatsappMessageId, timestamp: Date.now(),
-  });
+  let delayMs = 4500;
+  try {
+    const raw = await getSetting("debounce_delay_ms");
+    const parsed = raw ? parseInt(raw, 10) : NaN;
+    if (!Number.isNaN(parsed) && parsed >= 1000 && parsed <= 20000) delayMs = parsed;
+  } catch { /* default */ }
 
-  if (result) {
-    emitNewMessage(result.conversationId, result.message);
-    emitConversationUpdate(result.conversationId, {});
-    // Detecta origem do lead (portal/anúncio) e etiqueta
-    try { const { applyLeadOrigin } = await import("./db"); applyLeadOrigin(result.conversationId, content).catch(() => {}); } catch { /* noop */ }
-    runOfficialAI(result.conversationId, transcript || content, phoneNumberId).catch((e) =>
+  officialTimers.set(conversationId, setTimeout(() => {
+    officialTimers.delete(conversationId);
+    const entry = officialPending.get(conversationId);
+    officialPending.delete(conversationId);
+    if (!entry) return;
+    const combined = entry.parts.join("\n").trim();
+    runOfficialAI(conversationId, combined, entry.phoneNumberId).catch((e) =>
       console.error("[Official] runOfficialAI falhou:", e)
     );
+  }, delayMs));
+}
+
+/** Processa um webhook da Meta destinado a um número oficial registrado (itera TODAS as mensagens do payload). */
+export async function handleOfficialMessage(body: any, phoneNumberId: string): Promise<boolean> {
+  const value = body?.entry?.[0]?.changes?.[0]?.value;
+  const msgs: any[] = Array.isArray(value?.messages) ? value.messages : [];
+  if (msgs.length === 0) return false;
+
+  // Busca token do próprio número uma única vez (coexistência costuma ser app separado)
+  let numToken: string | undefined;
+  try {
+    const rec = await getWhatsappNumberByPhoneNumberId(phoneNumberId);
+    numToken = (rec as any)?.accessToken || undefined;
+  } catch { /* usa token padrão */ }
+
+  const contacts: any[] = Array.isArray(value?.contacts) ? value.contacts : [];
+  let processedAny = false;
+
+  for (const msg of msgs) {
+    const whatsappMessageId: string | undefined = msg?.id;
+    // Dedupe em voo + banco ANTES de baixar mídia/transcrever áudio
+    if (whatsappMessageId) {
+      if (!claimExternalIdInFlight(whatsappMessageId)) continue;
+      const already = await getMessageByExternalId(whatsappMessageId).catch(() => null);
+      if (already) {
+        releaseExternalIdInFlight(whatsappMessageId);
+        continue;
+      }
+    }
+
+    try {
+      const contact = contacts.find((c: any) => c?.wa_id === msg.from) || contacts[0];
+      const phone = msg.from;
+      if (!phone) continue;
+      const name = contact?.profile?.name || "Cliente";
+
+      let content = "";
+      let messageType: "text" | "audio" | "image" | "document" | "video" = "text";
+      let mediaUrl: string | undefined;
+      let transcript: string | undefined;
+
+      try {
+        if (msg.type === "text") {
+          content = msg.text?.body || "";
+        } else if (msg.type === "audio") {
+          messageType = "audio";
+          const mediaId = msg.audio?.id;
+          const mime = msg.audio?.mime_type;
+          if (mediaId) {
+            const s3 = await processWhatsAppMedia(mediaId, "audio", mime, numToken);
+            mediaUrl = s3?.url || (await getMediaUrl(mediaId, numToken)) || undefined;
+          }
+          content = "[Mensagem de áudio]";
+          if (mediaUrl) {
+            try {
+              const t = await transcribeAudio({ audioUrl: mediaUrl, language: "pt", prompt: "Transcrever mensagem de voz do cliente sobre veículos e automóveis" });
+              if (t && "text" in t && t.text) { transcript = t.text; content = t.text; }
+            } catch (e) { console.error("[Official] transcrição falhou:", e); }
+          }
+        } else if (msg.type === "image") {
+          messageType = "image";
+          const mediaId = msg.image?.id;
+          const mime = msg.image?.mime_type;
+          if (mediaId) { const s3 = await processWhatsAppMedia(mediaId, "image", mime, numToken); mediaUrl = s3?.url; }
+          content = msg.image?.caption || "[Imagem recebida]";
+        } else if (msg.type === "video") {
+          messageType = "video";
+          const mediaId = msg.video?.id;
+          const mime = msg.video?.mime_type;
+          if (mediaId) { const s3 = await processWhatsAppMedia(mediaId, "video" as any, mime, numToken); mediaUrl = s3?.url; }
+          content = msg.video?.caption || "[Vídeo recebido]";
+        } else if (msg.type === "document") {
+          messageType = "document";
+          const mediaId = msg.document?.id;
+          const mime = msg.document?.mime_type;
+          if (mediaId) { const s3 = await processWhatsAppMedia(mediaId, "document", mime, numToken); mediaUrl = s3?.url; }
+          content = `[Documento: ${msg.document?.filename || "arquivo"}]`;
+        } else if (msg.type === "sticker") {
+          messageType = "image";
+          const mediaId = msg.sticker?.id;
+          if (mediaId) { const s3 = await processWhatsAppMedia(mediaId, "image", msg.sticker?.mime_type, numToken); mediaUrl = s3?.url; }
+          content = "[Figurinha]";
+        } else if (msg.type === "interactive") {
+          const it = msg.interactive?.type;
+          content = it === "button_reply" ? (msg.interactive?.button_reply?.title || "")
+            : it === "list_reply" ? (msg.interactive?.list_reply?.title || "")
+            : `[Resposta interativa]`;
+        } else {
+          content = `[${msg.type}]`;
+        }
+      } catch (err) {
+        console.error("[Official] erro ao parsear mensagem:", err);
+      }
+
+      // Contexto de citação/reply do WhatsApp
+      if (msg.context?.id) {
+        try {
+          const quoted = await getMessageByExternalId(msg.context.id);
+          if (quoted?.content) {
+            content = `[Respondendo à mensagem: "${String(quoted.content).replace(/\*/g, "").slice(0, 180)}"] ${content}`.trim();
+          }
+        } catch { /* noop */ }
+      }
+
+      // Auto-leitura DESLIGADA (coexistência: aparecia lida no app + tique azul automático).
+      const result = await mirrorOfficialMessage({
+        phoneNumberId, phone, contactName: name, content, transcript,
+        messageType, direction: "inbound", senderName: name || phone || "Cliente",
+        mediaUrl, externalId: whatsappMessageId, timestamp: msg.timestamp ? Number(msg.timestamp) * 1000 : Date.now(),
+      });
+
+      if (result) {
+        processedAny = true;
+        emitNewMessage(result.conversationId, result.message);
+        emitConversationUpdate(result.conversationId, {});
+        // Marca reengajamento/resgate como respondido + aplica resposta de campanha (tag/fluxo)
+        import("./reengagement").then((m) => m.markReengagementResponded(result.conversationId)).catch(() => {});
+        import("./rescueJob").then((m) => m.markRescueResponded(result.conversationId)).catch(() => {});
+        import("./campaignService").then((m) => m.applyCampaignResponseToConversation(result.conversationId, phone)).catch(() => {});
+        // Detecta origem do lead (portal/anúncio) e etiqueta
+        try { const { applyLeadOrigin } = await import("./db"); applyLeadOrigin(result.conversationId, content).catch(() => {}); } catch { /* noop */ }
+        // Enfileira com debounce (agrupa rajadas e pode ser cancelado se o vendedor responder pelo celular)
+        await enqueueOfficialAI(result.conversationId, transcript || content, phoneNumberId);
+      }
+    } finally {
+      releaseExternalIdInFlight(whatsappMessageId);
+    }
   }
-  return true;
+  return processedAny;
 }
 
 /**
@@ -113,20 +207,31 @@ export async function handleOfficialEcho(body: any, phoneNumberId: string): Prom
   const echoes: any[] = value?.message_echoes || [];
   if (!Array.isArray(echoes) || echoes.length === 0) return false;
 
-  // Token do próprio número (coexistência costuma ser app separado) p/ baixar mídia.
+  // Token e responsável do próprio número (coexistência costuma ser app separado).
   let numToken: string | undefined;
+  let ownerAssigneeId: number | null = null;
+  let ownerDisplayName: string | undefined;
   try {
-    const { getWhatsappNumberByPhoneNumberId } = await import("./whatsappMultiNumber");
     const rec = await getWhatsappNumberByPhoneNumberId(phoneNumberId);
     numToken = (rec as any)?.accessToken || undefined;
+    ownerAssigneeId = (rec as any)?.assignedUserId || null;
+    ownerDisplayName = (rec as any)?.displayName || undefined;
   } catch { /* usa token padrão */ }
 
   for (const echo of echoes) {
+    const whatsappMessageId: string | undefined = echo?.id;
+    if (whatsappMessageId) {
+      if (!claimExternalIdInFlight(whatsappMessageId)) continue;
+      const already = await getMessageByExternalId(whatsappMessageId).catch(() => null);
+      if (already) {
+        releaseExternalIdInFlight(whatsappMessageId);
+        continue;
+      }
+    }
     try {
       // `to` = cliente (a conversa é com ele). Ignora edições/revogações por ora.
       const customer = echo?.to;
       if (!customer) continue;
-      const whatsappMessageId = echo?.id;
 
       let content = "";
       let messageType: "text" | "audio" | "image" | "document" | "video" = "text";
@@ -167,16 +272,22 @@ export async function handleOfficialEcho(body: any, phoneNumberId: string): Prom
       const result = await mirrorOfficialMessage({
         phoneNumberId, phone: customer, contactName: undefined,
         content, messageType, direction: "outbound",
-        senderName: "Você (WhatsApp Business)",
+        senderName: ownerDisplayName ? `${ownerDisplayName} (App)` : "Vendedor (WhatsApp Business)",
         mediaUrl, externalId: whatsappMessageId, timestamp: ts,
       } as any);
 
-      if (result) {
+      if (result && !result.isDuplicate) {
         emitNewMessage(result.conversationId, result.message);
-        emitConversationUpdate(result.conversationId, {});
+        // REGRA DE OURO DA COEXISTÊNCIA: vendedor respondeu pelo celular → pausa IA, fluxo e debounce!
+        await pauseAutomationOnHumanReply(result.conversationId, {
+          assignedTo: ownerAssigneeId,
+          source: "echo_official",
+        });
       }
     } catch (err) {
       console.error("[Official] erro ao espelhar echo de coexistência:", err);
+    } finally {
+      releaseExternalIdInFlight(whatsappMessageId);
     }
   }
   return true;
@@ -223,11 +334,15 @@ export async function runOfficialAI(conversationId: number, customerMessage: str
       } catch (flowErr) { console.error(`[Official] erro no fluxo, fallback IA:`, flowErr); }
     }
 
+    // Freio de emergência global + blocklist de telefones
+    if (!(await isGlobalAiEnabled())) return;
+    if (await isPhoneBlocklisted(conv.phone)) return;
+
     // IA "livre" só entra se: aiActive E a conexão permitir (IA automática ligada) OU
     // a IA foi escolhida explicitamente (fluxo/atendente). Nunca mais "globalmente".
     const freshConv = await getConversationById(conversationId);
     const { isConnectionAiAllowed } = await import("./db");
-    if (!freshConv?.aiActive || !(await isConnectionAiAllowed(freshConv))) return;
+    if (!freshConv?.aiActive || freshConv.routingState === "human" || !(await isConnectionAiAllowed(freshConv))) return;
 
     let flowAiOptions: { agentId?: number | null; flowInstruction?: string; onlyTools?: string[]; flowPrompt?: string } | undefined;
     let sessionCtx: any = {};
@@ -257,18 +372,28 @@ export async function runOfficialAI(conversationId: number, customerMessage: str
     const recent = await listMessages(conversationId, 30);
     const aiResult = await processAIMessage(conv as any, recent, customerMessage, flowAiOptions);
     if (aiResult.response) {
-      const botMsg = await createMessage({ conversationId, content: aiResult.response, senderType: "bot", senderName: BOT_NAME, messageType: "text" });
+      const sendRes = await sendTextFromNumber(phoneNumberId, conv.phone, aiResult.response);
+      const botMsg = await createMessage({
+        conversationId, content: aiResult.response, senderType: "bot", senderName: BOT_NAME, messageType: "text",
+        externalId: sendRes?.messageId || undefined,
+      });
+      if (sendRes?.messageId && botMsg) {
+        await updateMessageExternalId(botMsg.id, sendRes.messageId).catch(() => {});
+      }
       emitNewMessage(conversationId, botMsg);
-      await sendTextFromNumber(phoneNumberId, conv.phone, aiResult.response);
 
       if (aiResult.interactiveMessages && aiResult.interactiveMessages.length > 0) {
         for (const im of aiResult.interactiveMessages) {
           if (im.type === "image" && (im as any).imageUrl) {
             const url = (im as any).imageUrl as string;
             const caption = (im as any).caption || (im as any).body || "";
-            const imgMsg = await createMessage({ conversationId, content: caption || "[Imagem do veículo]", senderType: "bot", senderName: BOT_NAME, messageType: "image", metadata: { mediaUrl: url, caption } });
+            const mediaRes = await sendMediaFromNumber(phoneNumberId, conv.phone, url, "image", caption);
+            const imgMsg = await createMessage({
+              conversationId, content: caption || "[Imagem do veículo]", senderType: "bot", senderName: BOT_NAME, messageType: "image",
+              metadata: { mediaUrl: url, caption },
+              externalId: mediaRes?.messageId || undefined,
+            });
             emitNewMessage(conversationId, imgMsg);
-            await sendMediaFromNumber(phoneNumberId, conv.phone, url, "image", caption);
           }
         }
       }

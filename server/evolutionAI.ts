@@ -16,9 +16,19 @@ import { getFlowSender } from "./flowChannelSender";
 import { emitNewMessage, emitTypingIndicator } from "./socket";
 import { getDebounceDelay } from "./messageDebounce";
 import { getStoreConfig } from "./storeConfig";
+import { registerDebounceCanceller, isGlobalAiEnabled } from "./coexistence";
 
 // ─── Debounce por conversa (mesmo padrão do zernioAI) ────────────────────────
 const evolutionBuffers = new Map<number, { timer: ReturnType<typeof setTimeout>; parts: string[] }>();
+
+export function cancelEvolutionDebounce(conversationId: number): void {
+  const existing = evolutionBuffers.get(conversationId);
+  if (existing) {
+    clearTimeout(existing.timer);
+    evolutionBuffers.delete(conversationId);
+  }
+}
+registerDebounceCanceller(cancelEvolutionDebounce);
 
 /** Ponto de entrada: chamado pelo webhook da Evolution após espelhar a mensagem. */
 export function runEvolutionAI(conversationId: number, customerMessage: string): void {
@@ -116,6 +126,9 @@ async function processEvolutionConversation(conversationId: number, customerMess
         console.error(`[EvolutionAI] Conversa ${conversationId}: erro no fluxo, fallback IA:`, flowErr);
       }
     }
+
+    // Freio de emergência global
+    if (!(await isGlobalAiEnabled())) return;
 
     // IA "livre" só entra se: aiActive E a conexão permitir (IA automática ligada).
     const freshConv = await getConversationById(conversationId);

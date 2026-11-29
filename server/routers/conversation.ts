@@ -1,7 +1,7 @@
 // ── Conversation Router (extraído de routers.ts no PR #10 — só move) ────────
 import { z } from "zod";
 import { and, eq, inArray, ne, or } from "drizzle-orm";
-import { protectedProcedure, router } from "../_core/trpc";
+import { protectedProcedure, adminProcedure, router } from "../_core/trpc";
 import {
   getDb, listConversations, getConversationById, updateConversation,
   markMessagesAsRead, pauseFlowSessionByConversation, upsertLead,
@@ -11,7 +11,8 @@ import { listTeamMembers as listTeamMembersAuth } from "../teamAuth";
 import { normalizePhone, phoneVariations } from "../phoneNormalize";
 import { sendTextMessage, isConfigured as isWhatsAppConfigured } from "../whatsapp";
 import { emitNewMessage, emitConversationUpdate } from "../socket";
-import { currentTeamMember, conversationSourceValue } from "./_helpers";
+import { currentTeamMember, conversationSourceValue, currentAssigneeId, assertCanAccessConversation } from "./_helpers";
+import { cancelAllDebouncesForConversation } from "../coexistence";
 
 export const conversationRouter = router({
   /** Resolve a "fonte"/aba do inbox de uma conversa (corrige o "Ir para conversa") */
@@ -75,7 +76,8 @@ export const conversationRouter = router({
       id: z.number(),
       status: z.enum(["open", "pending", "resolved", "closed"]),
     }))
-    .mutation(async ({ input }) => {
+    .mutation(async ({ input, ctx }) => {
+      await assertCanAccessConversation(ctx, input.id);
       const conv = await updateConversation(input.id, { status: input.status });
       emitConversationUpdate(input.id, conv);
       // CSAT: pesquisa de satisfação ao resolver (fire-and-forget, se habilitada)
@@ -96,7 +98,12 @@ export const conversationRouter = router({
       id: z.number(),
       aiActive: z.boolean(),
     }))
-    .mutation(async ({ input }) => {
+    .mutation(async ({ input, ctx }) => {
+      await assertCanAccessConversation(ctx, input.id);
+      if (!input.aiActive) {
+        cancelAllDebouncesForConversation(input.id);
+        await pauseFlowSessionByConversation(input.id).catch(() => {});
+      }
       const conv = await updateConversation(input.id, {
         aiActive: input.aiActive,
         routingState: input.aiActive ? "ai_agent" : "human",
@@ -114,18 +121,15 @@ export const conversationRouter = router({
       mode: z.enum(["ai_agent", "human"]),
     }))
     .mutation(async ({ input, ctx }) => {
-      const before = await getConversationById(input.conversationId);
-      if (!before) throw new Error("Conversa não encontrada");
-      // Sempre pausa fluxo ao entregar para IA ou humano
+      const before = await assertCanAccessConversation(ctx, input.conversationId);
+      // Sempre pausa fluxo e debounce ao entregar para IA ou humano
+      cancelAllDebouncesForConversation(input.conversationId);
       await pauseFlowSessionByConversation(input.conversationId).catch(() => {});
       if (input.mode === "ai_agent") {
         const conv = await updateConversation(input.conversationId, {
           aiActive: true,
           routingState: "ai_agent",
         });
-        // Se for número do Meta Agent, devolve o controle da conversa pra Meta
-        // (release do thread control) — senão a IA só liga no CRM e o agente da
-        // Meta continua mudo. Best-effort: não quebra o toggle se a Meta falhar.
         try {
           const { reactivateMetaAgentForConversation } = await import("../metaAgent");
           await reactivateMetaAgentForConversation({ ...before, ...(conv || {}) });
@@ -133,14 +137,15 @@ export const conversationRouter = router({
         emitConversationUpdate(input.conversationId, conv);
         return conv;
       }
-      // human
+      // human: usa teamMembers.id (currentAssigneeId) para não colidir com users.id
+      const assigneeId = await currentAssigneeId(ctx);
       const conv = await updateConversation(input.conversationId, {
         aiActive: false,
-        assignedTo: ctx.user.id,
+        assignedTo: assigneeId,
         routingState: "human",
       });
       emitConversationUpdate(input.conversationId, conv);
-      if (before.assignedTo !== ctx.user.id) {
+      if (before.assignedTo !== assigneeId) {
         const { logTimeline } = await import("../db");
         logTimeline({
           conversationId: input.conversationId,
@@ -158,10 +163,15 @@ export const conversationRouter = router({
       agentId: z.number().nullable(),
     }))
     .mutation(async ({ input, ctx }) => {
-      const before = await getConversationById(input.id);
+      const before = await assertCanAccessConversation(ctx, input.id);
+      if (input.agentId) {
+        cancelAllDebouncesForConversation(input.id);
+        await pauseFlowSessionByConversation(input.id).catch(() => {});
+      }
       const conv = await updateConversation(input.id, {
         assignedTo: input.agentId,
         aiActive: input.agentId ? false : true,
+        routingState: input.agentId ? "human" : "ai_agent",
       });
       emitConversationUpdate(input.id, conv);
       // Linha do tempo: transferência/atribuição de atendente
@@ -192,7 +202,8 @@ export const conversationRouter = router({
       // Corrigir telefone manualmente (ex.: contato @lid sem número real)
       phone: z.string().min(10).max(20).regex(/^\d+$/, "Apenas dígitos, com DDI (ex: 5551999998888)").optional(),
     }))
-    .mutation(async ({ input }) => {
+    .mutation(async ({ input, ctx }) => {
+      await assertCanAccessConversation(ctx, input.id);
       const { id, ...data } = input;
       const conv = await updateConversation(id, data);
       emitConversationUpdate(id, conv);
@@ -337,7 +348,8 @@ export const conversationRouter = router({
   /** Arquiva/desarquiva uma ou várias conversas */
   setArchived: protectedProcedure
     .input(z.object({ ids: z.array(z.number()).min(1), archived: z.boolean() }))
-    .mutation(async ({ input }) => {
+    .mutation(async ({ input, ctx }) => {
+      for (const id of input.ids) await assertCanAccessConversation(ctx, id);
       const db = await getDb();
       if (!db) throw new Error("Database not available");
       const { conversations: convTable } = await import("../../drizzle/schema");
@@ -347,8 +359,8 @@ export const conversationRouter = router({
       return { success: true, count: input.ids.length };
     }),
 
-  /** Exclui permanentemente uma ou várias conversas (mensagens, labels, lembretes, agendadas) */
-  bulkDelete: protectedProcedure
+  /** Exclui permanentemente uma ou várias conversas — exclusivo de administradores */
+  bulkDelete: adminProcedure
     .input(z.object({ ids: z.array(z.number()).min(1) }))
     .mutation(async ({ input }) => {
       const db = await getDb();
@@ -400,6 +412,7 @@ export const conversationRouter = router({
       ).limit(1))[0];
 
       if (!conv) {
+        const assigneeId = await currentAssigneeId(ctx);
         const inserted = await db.insert(convTable).values({
           phone,
           contactName: input.name || null,
@@ -407,7 +420,8 @@ export const conversationRouter = router({
           instanceName: isMatriz ? null : isZernio ? zAccountId : isOfficial ? officialPhoneId : input.instance,
           status: "open",
           aiActive: false, // conversa iniciada pelo atendente: sem IA
-          assignedTo: ctx.user.id,
+          routingState: "human",
+          assignedTo: assigneeId,
           lastMessageAt: Date.now(),
           lastMessagePreview: input.firstMessage?.substring(0, 500) || null,
         }).returning();

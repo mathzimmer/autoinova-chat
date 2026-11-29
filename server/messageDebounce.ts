@@ -10,6 +10,8 @@
  * 3. Quando o timer expira → callback é chamado com todas as mensagens agrupadas
  */
 
+import { registerDebounceCanceller } from "./coexistence";
+
 const DEFAULT_DEBOUNCE_DELAY_MS = 8000; // 8 segundos padrão
 let currentDelayMs = DEFAULT_DEBOUNCE_DELAY_MS;
 
@@ -124,6 +126,7 @@ export function cancelDebounce(conversationId: number): void {
     console.log(`[Debounce] Conversa ${conversationId}: debounce cancelado (${existing.messages.length} mensagens descartadas do buffer de IA)`);
   }
 }
+registerDebounceCanceller(cancelDebounce);
 
 /**
  * Processa o buffer acumulado: agrupa as mensagens e chama o callback.
@@ -147,10 +150,10 @@ async function flushBuffer(conversationId: number): Promise<void> {
     // Mensagem única: passa direto sem agrupar
     groupedContent = messages[0].content;
   } else {
-    // Múltiplas mensagens: agrupa em um bloco
+    // Múltiplas mensagens: agrupa em um bloco (evita duplicar tag [IMAGEM: ...])
     const parts: string[] = [];
     for (const msg of messages) {
-      if (msg.messageType === "image" && msg.mediaUrl) {
+      if (msg.messageType === "image" && msg.mediaUrl && !msg.content.startsWith("[IMAGEM:")) {
         parts.push(`[IMAGEM: ${msg.mediaUrl}] ${msg.content}`);
       } else {
         parts.push(msg.content);
