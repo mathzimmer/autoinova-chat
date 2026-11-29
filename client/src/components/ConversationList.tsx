@@ -6,7 +6,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
-import { Search, Bot, User, MessageSquare, Circle, UserCheck, Users, Inbox, Plus, Loader2, Send, CheckSquare, Archive, Trash2, Check } from "lucide-react";
+import { Search, Bot, User, MessageSquare, Circle, UserCheck, Users, Inbox, Plus, Loader2, Send, CheckSquare, Archive, Trash2, Check, SlidersHorizontal, FileSearch } from "lucide-react";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { formatDistanceToNow } from "date-fns";
 import { ptBR } from "date-fns/locale";
 import { toast } from "sonner";
@@ -22,27 +23,27 @@ const PAGE_SIZE = 100;
 
 export default function ConversationList({ selectedId, onSelect, instance = "matriz" }: Props) {
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [searchContent, setSearchContent] = useState(false);
   const [statusFilter, setStatusFilter] = useState("all");
-  const [agentFilter, setAgentFilter] = useState<"all" | "mine" | "unassigned" | "ai">("all");
+  const [agentFilter, setAgentFilter] = useState<"all" | "unread" | "handed_off" | "mine" | "unassigned" | "ai">("all");
   const [labelFilter, setLabelFilter] = useState<number | null>(null);
   const [limit, setLimit] = useState(PAGE_SIZE);
   const [showArchived, setShowArchived] = useState(false);
+
+  // Debounce de 250ms na busca para evitar full-scan no banco a cada tecla
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(search.trim()), 250);
+    return () => clearTimeout(t);
+  }, [search]);
+
   const { data: conversations, refetch } = trpc.conversation.list.useQuery(
-    { status: statusFilter, search: search || undefined, searchContent: searchContent || undefined, instance, limit, archived: showArchived },
+    { status: statusFilter, search: debouncedSearch || undefined, searchContent: searchContent || undefined, instance, limit, archived: showArchived },
     { refetchInterval: 10000 }
   );
 
   // Reseta a paginação ao trocar de fonte/filtro
-  useEffect(() => { setLimit(PAGE_SIZE); }, [instance, statusFilter, search, searchContent, showArchived]);
-
-  // Ao entrar numa instância, abre automaticamente a conversa MAIS RECENTE
-  // (a lista já vem ordenada por última mensagem). Só quando nada está selecionado.
-  useEffect(() => {
-    if (selectedId != null) return;
-    const first = (conversations || [])[0] as any;
-    if (first?.id) onSelect(first.id);
-  }, [conversations, selectedId, onSelect]);
+  useEffect(() => { setLimit(PAGE_SIZE); }, [instance, statusFilter, debouncedSearch, searchContent, showArchived]);
 
   // ── Seleção múltipla ──
   const [selectionMode, setSelectionMode] = useState(false);
@@ -136,35 +137,22 @@ export default function ConversationList({ selectedId, onSelect, instance = "mat
     return () => { socket.off("conversation_updated", handler); };
   }, [socket, refetch]);
 
-  // Set default filter for restricted roles
-  useEffect(() => {
-    if (isRestrictedRole && agentFilter === "all") {
-      setAgentFilter("mine");
-    }
-  }, [isRestrictedRole]);
-
-  // Filter conversations by agent assignment
+  // O backend já filtra pelas instâncias autorizadas ao vendedor (incluindo coexistência),
+  // portanto não escondemos conversas sem assignedTo do vendedor — todas aparecem em "Todas".
   const filteredConversations = useMemo(() => {
     if (!conversations) return [];
     let filtered = conversations;
 
-    // Restricted roles (vendedor/suporte) can only see their own conversations
-    if (isRestrictedRole && myTeamMemberId) {
-      if (agentFilter === "mine" || agentFilter === "all") {
-        filtered = filtered.filter((c) => c.assignedTo === myTeamMemberId);
-      } else if (agentFilter === "unassigned") {
-        filtered = filtered.filter((c) => !c.assignedTo);
-      } else if (agentFilter === "ai") {
-        filtered = filtered.filter((c) => c.aiActive && !c.assignedTo);
-      }
-    } else {
-      if (agentFilter === "mine" && myTeamMemberId) {
-        filtered = filtered.filter((c) => c.assignedTo === myTeamMemberId);
-      } else if (agentFilter === "unassigned") {
-        filtered = filtered.filter((c) => !c.assignedTo);
-      } else if (agentFilter === "ai") {
-        filtered = filtered.filter((c) => c.aiActive);
-      }
+    if (agentFilter === "unread") {
+      filtered = filtered.filter((c) => (c.unreadCount || 0) > 0);
+    } else if (agentFilter === "handed_off") {
+      filtered = filtered.filter((c: any) => c.routingState === "handed_off");
+    } else if (agentFilter === "mine" && myTeamMemberId) {
+      filtered = filtered.filter((c) => c.assignedTo === myTeamMemberId);
+    } else if (agentFilter === "unassigned") {
+      filtered = filtered.filter((c) => !c.assignedTo);
+    } else if (agentFilter === "ai") {
+      filtered = filtered.filter((c) => c.aiActive);
     }
 
     // Filtro por etiqueta
@@ -173,7 +161,14 @@ export default function ConversationList({ selectedId, onSelect, instance = "mat
     }
 
     return filtered;
-  }, [conversations, agentFilter, isRestrictedRole, myTeamMemberId, labelFilter, convLabelMap]);
+  }, [conversations, agentFilter, myTeamMemberId, labelFilter, convLabelMap]);
+
+  // Auto-seleciona a 1ª conversa visível (da lista filtrada) quando nada está selecionado
+  useEffect(() => {
+    if (selectedId != null) return;
+    const first = filteredConversations[0] as any;
+    if (first?.id) onSelect(first.id);
+  }, [filteredConversations, selectedId, onSelect]);
 
   // Get agent name by ID
   const getAgentName = (agentId: number | null) => {
@@ -356,79 +351,114 @@ export default function ConversationList({ selectedId, onSelect, instance = "mat
             </DialogFooter>
           </DialogContent>
         </Dialog>
-        <div className="relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <Input
-            placeholder="Buscar por nome ou telefone..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="pl-9 bg-input border-border text-sm h-9"
-          />
+        <div className="flex items-center gap-1.5">
+          <div className="relative flex-1">
+            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+            <Input
+              placeholder={searchContent ? "Buscar nas mensagens..." : "Nome ou telefone..."}
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="pl-8 pr-8 bg-secondary/70 border-border text-xs h-8"
+            />
+            <button
+              type="button"
+              onClick={() => setSearchContent((v) => !v)}
+              title={searchContent ? "Buscando também dentro das mensagens (clique para desativar)" : "Buscar também dentro do texto das mensagens"}
+              className={`absolute right-1.5 top-1/2 -translate-y-1/2 h-6 w-6 rounded flex items-center justify-center transition-colors ${
+                searchContent ? "bg-primary/15 text-primary" : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <FileSearch className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          {/* Popover de filtros avançados (Status + Etiquetas) — libera 2 linhas no topo */}
+          <Popover>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                title="Filtros de status e etiquetas"
+                className={`h-8 w-8 shrink-0 rounded-md border flex items-center justify-center transition-colors relative ${
+                  statusFilter !== "all" || labelFilter !== null
+                    ? "border-primary bg-primary/10 text-primary"
+                    : "border-border bg-secondary/70 text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                {(statusFilter !== "all" || labelFilter !== null) && (
+                  <span className="absolute -top-1 -right-1 h-2 w-2 rounded-full bg-primary" />
+                )}
+              </button>
+            </PopoverTrigger>
+            <PopoverContent align="end" className="w-64 p-3 space-y-3">
+              <div>
+                <p className="text-[11px] font-semibold uppercase text-muted-foreground mb-1.5">Status da conversa</p>
+                <div className="grid grid-cols-2 gap-1">
+                  {statusTabs.map((tab) => (
+                    <button
+                      key={tab.value}
+                      onClick={() => setStatusFilter(tab.value)}
+                      className={`h-7 px-2 text-xs rounded-md font-medium transition-colors ${
+                        statusFilter === tab.value
+                          ? "bg-primary text-primary-foreground"
+                          : "bg-secondary text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {(allLabels || []).length > 0 && (
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <p className="text-[11px] font-semibold uppercase text-muted-foreground">Etiquetas</p>
+                    {labelFilter !== null && (
+                      <button onClick={() => setLabelFilter(null)} className="text-[10px] text-primary hover:underline">Limpar</button>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1 max-h-32 overflow-y-auto">
+                    {(allLabels || []).map((l: any) => (
+                      <button
+                        key={l.id}
+                        onClick={() => setLabelFilter(v => v === l.id ? null : l.id)}
+                        className="h-6 px-2 text-[11px] rounded-full font-medium transition-all"
+                        style={labelFilter === l.id
+                          ? { backgroundColor: l.color, color: "#fff" }
+                          : { backgroundColor: l.color + "1f", color: l.color, border: `1px solid ${l.color}55` }}
+                      >
+                        {l.name}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </PopoverContent>
+          </Popover>
         </div>
-        {/* Também procurar dentro das mensagens da conversa */}
-        <label className="flex items-center gap-1.5 mt-1.5 text-[11px] text-muted-foreground cursor-pointer select-none">
-          <input
-            type="checkbox"
-            checked={searchContent}
-            onChange={(e) => setSearchContent(e.target.checked)}
-            className="h-3 w-3"
-          />
-          Buscar também no conteúdo das mensagens
-        </label>
       </div>
 
-      {/* Filters - fixed height, no wrapping */}
-      <div className="shrink-0 border-b border-border">
-        {/* Status Tabs */}
-        <div className="flex px-3 py-1.5 gap-0.5">
-          {statusTabs.map((tab) => (
-            <button
-              key={tab.value}
-              onClick={() => setStatusFilter(tab.value)}
-              className={`h-7 px-2.5 text-xs rounded-md font-medium transition-colors whitespace-nowrap ${
-                statusFilter === tab.value
-                  ? "bg-primary text-primary-foreground"
-                  : "text-muted-foreground hover:text-foreground hover:bg-accent"
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
-        {/* Agent Filter Tabs */}
-        <div className="flex px-3 py-1.5 gap-0.5">
-          {agentTabs.map((tab) => (
-            <button
-              key={tab.value}
-              onClick={() => setAgentFilter(tab.value as any)}
-              className={`h-6 px-2 text-[10px] rounded font-medium transition-colors flex items-center gap-1 whitespace-nowrap ${
-                agentFilter === tab.value
-                  ? "bg-blue-500/20 text-blue-400 border border-blue-500/30"
-                  : "text-muted-foreground hover:text-foreground hover:bg-accent border border-transparent"
-              }`}
-            >
-              <tab.icon className="h-3 w-3 shrink-0" />
-              {tab.label}
-            </button>
-          ))}
-        </div>
-        {/* Label Filter Chips */}
-        {(allLabels || []).length > 0 && (
-          <div className="flex px-3 pb-1.5 gap-1 overflow-x-auto" style={{ scrollbarWidth: "none" }}>
-            {(allLabels || []).map((l: any) => (
-              <button
-                key={l.id}
-                onClick={() => setLabelFilter(v => v === l.id ? null : l.id)}
-                className="h-5 px-2 text-[10px] rounded-full font-medium transition-all whitespace-nowrap shrink-0"
-                style={labelFilter === l.id
-                  ? { backgroundColor: l.color, color: "#fff" }
-                  : { backgroundColor: l.color + "22", color: l.color, border: `1px solid ${l.color}55` }}
-              >
-                {l.name}
-              </button>
-            ))}
-          </div>
-        )}
+      {/* 1 única fileira compacta de filtros rápidos */}
+      <div className="shrink-0 border-b border-border px-2.5 py-1.5 flex items-center gap-1 overflow-x-auto" style={{ scrollbarWidth: "none" }}>
+        {([
+          { value: "all", label: "Todas" },
+          { value: "unread", label: "Não lidas" },
+          { value: "handed_off", label: "Aguardando" },
+          { value: "ai", label: "IA" },
+          { value: "mine", label: "Minhas" },
+        ] as const).map((tab) => (
+          <button
+            key={tab.value}
+            onClick={() => setAgentFilter(tab.value)}
+            className={`h-6 px-2.5 text-[11px] rounded-full font-medium transition-colors whitespace-nowrap shrink-0 ${
+              agentFilter === tab.value
+                ? "bg-primary text-primary-foreground"
+                : "text-muted-foreground hover:text-foreground hover:bg-accent"
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
       </div>
 
       {/* Conversation List - scrollable area takes remaining space */}

@@ -130,6 +130,7 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
 
   // Emoji picker (input)
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const emojiPickerRef = useRef<HTMLDivElement>(null);
 
   // Audio recording
@@ -236,6 +237,15 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
     if (!templates || !selectedTemplate) return null;
     return templates.find((t: any) => t.name === selectedTemplate) || null;
   }, [templates, selectedTemplate]);
+
+  const quickRoutingMutation = trpc.conversation.setRouting.useMutation({
+    onSuccess: (data: any) => {
+      utils.conversation.getById.invalidate({ id: conversationId });
+      utils.conversation.list.invalidate();
+      toast.success(data?.aiActive ? "IA reativada nesta conversa" : "Atendimento humano assumido (IA pausada)");
+    },
+    onError: (err) => toast.error(err.message),
+  });
 
   const handleSendTemplate = () => {
     if (!selectedTemplate || !conversation?.phone) return;
@@ -867,15 +877,30 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
                 📢 Anúncio{(lead as any).utmCampaign ? `: ${String((lead as any).utmCampaign).slice(0, 40)}` : ""}
               </span>
             )}
-            {conversation?.aiActive ? (
-              <span className="text-xs text-[#00a884] flex items-center gap-1">
-                <Bot className="h-3 w-3" /> IA Ativa
-              </span>
-            ) : (
-              <span className="text-xs text-blue-400 flex items-center gap-1">
-                <User className="h-3 w-3" /> Atendente
-              </span>
-            )}
+            <button
+              type="button"
+              disabled={quickRoutingMutation.isPending}
+              onClick={() => quickRoutingMutation.mutate({
+                conversationId,
+                mode: conversation?.aiActive ? "human" : "ai_agent",
+              })}
+              title={conversation?.aiActive ? "Clique para assumir (pausar IA)" : "Clique para devolver para a IA"}
+              className={`text-[11px] font-medium px-2 py-0.5 rounded-full flex items-center gap-1 transition-colors border ${
+                (conversation as any)?.routingState === "handed_off"
+                  ? "bg-amber-500/15 text-amber-700 border-amber-500/30 hover:bg-amber-500/25"
+                  : conversation?.aiActive
+                    ? "bg-emerald-500/15 text-emerald-700 border-emerald-500/30 hover:bg-emerald-500/25"
+                    : "bg-blue-500/10 text-blue-700 border-blue-500/25 hover:bg-blue-500/20"
+              }`}
+            >
+              {conversation?.aiActive ? (
+                <><Bot className="h-3 w-3" /> IA Ativa</>
+              ) : (conversation as any)?.routingState === "handed_off" ? (
+                <><User className="h-3 w-3" /> Aguardando</>
+              ) : (
+                <><User className="h-3 w-3" /> Humano</>
+              )}
+            </button>
             {(convLabels || []).slice(0, 3).map((l: any) => (
               <span key={l.id} className="text-[10px] px-1.5 py-0.5 rounded-full font-medium" style={{ backgroundColor: l.color + "22", border: `1px solid ${l.color}`, color: l.color }}>
                 {l.name}
@@ -1500,27 +1525,59 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
             </Button>
           </div>
         ) : (
-          <div className="flex items-end gap-2">
-            <Button variant="ghost" size="icon" onClick={() => setShowEmojiPicker(v => !v)} disabled={isSending || (isWindowExpired && !noteMode)} className="shrink-0 text-[#54656f] hover:text-[#111b21] hover:bg-[#e9edef]" title="Emojis">
-              <Smile className="h-5 w-5" />
-            </Button>
-            <Button variant="ghost" size="icon" onClick={() => fileInputRef.current?.click()} disabled={isSending || isWindowExpired} className="shrink-0 text-[#54656f] hover:text-[#111b21] hover:bg-[#e9edef]" title="Enviar imagens">
-              <ImagePlus className="h-5 w-5" />
-            </Button>
-            <Button variant="ghost" size="icon" onClick={() => videoInputRef.current?.click()} disabled={isSending || isWindowExpired} className="shrink-0 text-[#54656f] hover:text-[#111b21] hover:bg-[#e9edef]" title="Enviar vídeo">
-              <Video className="h-5 w-5" />
-            </Button>
-            <Button variant="ghost" size="icon" onClick={() => docInputRef.current?.click()} disabled={isSending || isWindowExpired} className="shrink-0 text-[#54656f] hover:text-[#111b21] hover:bg-[#e9edef]" title="Enviar PDF ou documento">
-              <FileText className="h-5 w-5" />
-            </Button>
-            <Button variant="ghost" size="icon" onClick={startRecording} disabled={isSending || isWindowExpired} className="shrink-0 text-[#54656f] hover:text-[#111b21] hover:bg-[#e9edef]" title="Gravar áudio">
-              <Mic className="h-5 w-5" />
-            </Button>
+          <div className="flex items-end gap-1.5">
+            {/* Menu compacto de anexos (+): libera espaço para o campo de texto */}
+            <Popover open={attachMenuOpen} onOpenChange={setAttachMenuOpen}>
+              <PopoverTrigger asChild>
+                <Button
+                  variant="ghost" size="icon"
+                  disabled={isSending || (isWindowExpired && !noteMode)}
+                  className="shrink-0 h-9 w-9 rounded-full text-[#54656f] hover:text-[#111b21] hover:bg-[#e9edef]"
+                  title="Anexar imagem, vídeo, PDF ou emoji"
+                >
+                  <Plus className="h-5 w-5" />
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent align="start" side="top" className="w-48 p-1.5 bg-[#ffffff] border-[#e9edef] space-y-0.5">
+                <button
+                  type="button"
+                  disabled={isWindowExpired}
+                  onClick={() => { setAttachMenuOpen(false); fileInputRef.current?.click(); }}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium text-[#111b21] hover:bg-[#f0f2f5] disabled:opacity-40"
+                >
+                  <ImagePlus className="h-4 w-4 text-blue-600" /> Imagens
+                </button>
+                <button
+                  type="button"
+                  disabled={isWindowExpired}
+                  onClick={() => { setAttachMenuOpen(false); videoInputRef.current?.click(); }}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium text-[#111b21] hover:bg-[#f0f2f5] disabled:opacity-40"
+                >
+                  <Video className="h-4 w-4 text-violet-600" /> Vídeo
+                </button>
+                <button
+                  type="button"
+                  disabled={isWindowExpired}
+                  onClick={() => { setAttachMenuOpen(false); docInputRef.current?.click(); }}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium text-[#111b21] hover:bg-[#f0f2f5] disabled:opacity-40"
+                >
+                  <FileText className="h-4 w-4 text-amber-600" /> PDF / Documento
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setAttachMenuOpen(false); setShowEmojiPicker(v => !v); }}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium text-[#111b21] hover:bg-[#f0f2f5]"
+                >
+                  <Smile className="h-4 w-4 text-emerald-600" /> Emojis
+                </button>
+              </PopoverContent>
+            </Popover>
+
             <Button
               variant="ghost" size="icon"
               onClick={() => { setShowVehiclePhotosDialog(true); }}
               disabled={isSending || isWindowExpired}
-              className="shrink-0 text-[#54656f] hover:text-[#111b21] hover:bg-[#e9edef]"
+              className="shrink-0 h-9 w-9 text-[#54656f] hover:text-[#111b21] hover:bg-[#e9edef]"
               title="Enviar fotos de um veículo do estoque"
             >
               <Car className="h-5 w-5" />
@@ -1603,20 +1660,32 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
                 variant="ghost" size="icon"
                 onClick={() => { if (newMessage.trim()) setShowScheduleDialog(true); else toast.info("Escreva a mensagem primeiro, depois clique para agendar."); }}
                 disabled={isSending}
-                className="shrink-0 text-[#54656f] hover:text-[#111b21] hover:bg-[#e9edef]"
+                className="shrink-0 h-9 w-9 text-[#54656f] hover:text-[#111b21] hover:bg-[#e9edef]"
                 title="Agendar envio"
               >
                 <CalendarClock className="h-5 w-5" />
               </Button>
             )}
-            <Button
-              onClick={handleSend}
-              disabled={!newMessage.trim() || isSending || (isWindowExpired && !noteMode)}
-              size="icon"
-              className={`shrink-0 rounded-full text-white disabled:bg-[#e9edef] disabled:text-[#54656f] ${noteMode ? "bg-amber-500 hover:bg-amber-500/90" : "bg-[#00a884] hover:bg-[#00a884]/90"}`}
-            >
-              {sendMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : noteMode ? <StickyNote className="h-4 w-4" /> : <Send className="h-4 w-4" />}
-            </Button>
+            {!newMessage.trim() && !noteMode ? (
+              <Button
+                onClick={startRecording}
+                disabled={isSending || isWindowExpired}
+                size="icon"
+                className="shrink-0 h-9 w-9 rounded-full bg-[#00a884] hover:bg-[#00a884]/90 text-white disabled:bg-[#e9edef] disabled:text-[#54656f]"
+                title="Gravar áudio"
+              >
+                <Mic className="h-4 w-4" />
+              </Button>
+            ) : (
+              <Button
+                onClick={handleSend}
+                disabled={!newMessage.trim() || isSending || (isWindowExpired && !noteMode)}
+                size="icon"
+                className={`shrink-0 h-9 w-9 rounded-full text-white disabled:bg-[#e9edef] disabled:text-[#54656f] ${noteMode ? "bg-amber-500 hover:bg-amber-500/90" : "bg-[#00a884] hover:bg-[#00a884]/90"}`}
+              >
+                {sendMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : noteMode ? <StickyNote className="h-4 w-4" /> : <Send className="h-4 w-4" />}
+              </Button>
+            )}
           </div>
         )}
       </div>

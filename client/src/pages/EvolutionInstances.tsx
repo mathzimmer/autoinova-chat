@@ -13,9 +13,6 @@ import {
 } from "lucide-react";
 import { Link } from "wouter";
 import AddInstanceWizard from "@/components/AddInstanceWizard";
-import InstagramAccountsCard from "@/components/InstagramAccountsCard";
-import InstagramCommentRulesCard from "@/components/InstagramCommentRulesCard";
-import InstagramCommentsFeedCard from "@/components/InstagramCommentsFeedCard";
 
 type Instance = {
   id: number;
@@ -639,19 +636,36 @@ export default function EvolutionInstances() {
                       </div>
                     </div>
                     <div className="flex flex-col items-end gap-1">
-                      <Badge variant="outline" className={`text-xs ${inst.receiving ? "border-emerald-500/40 text-emerald-500" : "border-red-500/40 text-red-500"}`}>
-                        {inst.receiving ? "Recebendo" : "Pausado"}
+                      <Badge variant="outline" className={`text-xs ${inst.receiving ? "border-emerald-500/40 text-emerald-600 bg-emerald-500/5" : "border-red-500/40 text-red-500"}`}>
+                        {inst.receiving ? "Coexistência Ativa" : "Pausado"}
                       </Badge>
                       {inst.mode === "meta_agent" && (
                         <Badge variant="outline" className="text-[10px] border-purple-500/40 text-purple-500">Meta Agent</Badge>
                       )}
                       {inst.mode === "agent_v2" && (
-                        <Badge variant="outline" className="text-[10px] border-blue-500/40 text-blue-500">Agente v2 (teste)</Badge>
+                        <Badge variant="outline" className="text-[10px] border-blue-500/40 text-blue-600 bg-blue-500/10">IA Triagem (V2)</Badge>
                       )}
                     </div>
                   </div>
                 </CardHeader>
-                <CardContent>
+                <CardContent className="space-y-3">
+                  {/* Vendedor dono desta instância em coexistência (vê só ela no Inbox + recebe alertas SLA) */}
+                  <div>
+                    <label className="text-[10px] text-muted-foreground uppercase block mb-1">Vendedor responsável (coexistência)</label>
+                    <select
+                      className="w-full text-xs rounded-md border border-border bg-background h-8 px-2"
+                      value={inst.assignedUserId ?? ""}
+                      onChange={(e) => oRenameMutation.mutate({
+                        id: inst.id,
+                        assignedUserId: e.target.value ? parseInt(e.target.value) : null,
+                      })}
+                    >
+                      <option value="">Sem vínculo (apenas gestores/triagem)</option>
+                      {(teamMembers || []).map((m: any) => (
+                        <option key={m.id} value={m.id}>{m.name}{m.cargo ? ` · ${m.cargo}` : ""}</option>
+                      ))}
+                    </select>
+                  </div>
                   <div className="flex flex-wrap gap-2">
                     <Link href={`/inbox?instance=${encodeURIComponent(inst.instanceName)}`}>
                       <Button size="sm" variant="outline" className="flex-1">
@@ -671,20 +685,12 @@ export default function EvolutionInstances() {
                     </Button>
                     <Button
                       size="sm" variant="outline"
+                      className={inst.mode === "agent_v2" ? "border-blue-500/50 text-blue-600 bg-blue-500/5" : ""}
                       disabled={oModeMutation.isPending}
-                      title={inst.mode === "meta_agent" ? "Voltar ao modo normal (IA do CRM responde)" : "Marcar como Meta Business Agent (CRM só observa + handoff)"}
-                      onClick={() => oModeMutation.mutate({ id: inst.id, mode: inst.mode === "meta_agent" ? "normal" : "meta_agent" })}
-                    >
-                      {inst.mode === "meta_agent" ? "Modo normal" : "Meta Agent"}
-                    </Button>
-                    <Button
-                      size="sm" variant="outline"
-                      className={inst.mode === "agent_v2" ? "border-blue-500/50 text-blue-500" : ""}
-                      disabled={oModeMutation.isPending}
-                      title={inst.mode === "agent_v2" ? "Voltar ao modo normal" : "Marcar como Agente v2 (o agente novo responde este número — use só p/ TESTE)"}
+                      title={inst.mode === "agent_v2" ? "Voltar para modo Coexistência/Normal" : "Ativar Agente de Triagem IA (V2) neste número"}
                       onClick={() => oModeMutation.mutate({ id: inst.id, mode: inst.mode === "agent_v2" ? "normal" : "agent_v2" })}
                     >
-                      {inst.mode === "agent_v2" ? "Desligar v2" : "Agente v2 (teste)"}
+                      {inst.mode === "agent_v2" ? "Desligar IA V2" : "Usar IA Triagem"}
                     </Button>
                     <Button
                       size="sm" variant="outline" className="text-red-500 hover:text-red-600"
@@ -698,20 +704,6 @@ export default function EvolutionInstances() {
             ))}
           </div>
         )}
-      </div>
-
-      {/* ── Seção Instagram (multi-conta) ── */}
-      <div className="mt-8">
-        <div className="flex items-center gap-2 mb-3">
-          <h2 className="text-lg font-semibold">Instagram</h2>
-        </div>
-        <InstagramAccountsCard />
-        <div className="mt-4">
-          <InstagramCommentRulesCard />
-        </div>
-        <div className="mt-4">
-          <InstagramCommentsFeedCard />
-        </div>
       </div>
 
       {/* Dialog: cadastrar API Oficial */}

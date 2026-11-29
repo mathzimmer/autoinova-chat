@@ -7,28 +7,16 @@ import { ThemeProvider } from "./contexts/ThemeContext";
 import Home from "./pages/Home";
 import Inbox from "./pages/Inbox";
 import Dashboard from "./pages/Dashboard";
-import Vehicles from "./pages/Vehicles";
-import Leads from "./pages/Leads";
-import Funnel from "./pages/Funnel";
 import Settings from "./pages/Settings";
-import Team from "./pages/Team";
-import Acessos from "./pages/Acessos";
 import TeamLogin from "./pages/TeamLogin";
 import AppLayout from "./components/AppLayout";
-import AiAudit from "./pages/AiAudit";
-import MetaAdsPage from "./pages/MetaAds";
-import CampaignsPage from "./pages/Campaigns";
-import RescuePage from "./pages/Rescue";
-import ContactsPage from "./pages/Contacts";
 import VendorApiKeys from "./pages/VendorApiKeys";
-import Flows from "./pages/Flows";
-import Agents from "./pages/Agents";
-import Automation from "./pages/Automation";
-import Sellers from "./pages/Sellers";
-import Performance from "./pages/Performance";
-import Coach from "./pages/Coach";
-import AgentSandbox from "./pages/AgentSandbox";
 import EvolutionInstances from "./pages/EvolutionInstances";
+import CrmHub from "./pages/CrmHub";
+import CampaignsHub from "./pages/CampaignsHub";
+import TeamHub from "./pages/TeamHub";
+import AiStudioHub from "./pages/AiStudioHub";
+import InstagramHub from "./pages/InstagramHub";
 import { useEffect } from "react";
 import { useLocation, useSearch } from "wouter";
 
@@ -53,111 +41,102 @@ function Router() {
           <Inbox />
         </AppLayout>
       </Route>
-      <Route path={"/funnel"}>
-        <AppLayout>
-          <Funnel />
-        </AppLayout>
-      </Route>
       <Route path={"/dashboard"}>
         <AppLayout>
           <Dashboard />
         </AppLayout>
       </Route>
-      <Route path={"/vehicles"}>
-        <AppLayout>
-          <Vehicles />
-        </AppLayout>
+
+      {/* Hub CRM (Funil, Leads, Contatos, Estoque) + rotas legadas preservadas */}
+      <Route path={"/crm"}>
+        <AppLayout><CrmHub /></AppLayout>
+      </Route>
+      <Route path={"/funnel"}>
+        <AppLayout><CrmHub defaultTab="funnel" /></AppLayout>
       </Route>
       <Route path={"/leads"}>
-        <AppLayout>
-          <Leads />
-        </AppLayout>
+        <AppLayout><CrmHub defaultTab="leads" /></AppLayout>
       </Route>
-      <Route path={"/team"}>
-        <AppLayout>
-          <Team />
-        </AppLayout>
+      <Route path={"/contacts"}>
+        <AppLayout><CrmHub defaultTab="contacts" /></AppLayout>
       </Route>
-      <Route path={"/acessos"}>
-        <AppLayout>
-          <Acessos />
-        </AppLayout>
+      <Route path={"/vehicles"}>
+        <AppLayout><CrmHub defaultTab="vehicles" /></AppLayout>
       </Route>
-      <Route path={"/settings"}>
-        <AppLayout>
-          <Settings />
-        </AppLayout>
+
+      {/* Hub Campanhas & Retenção + rotas legadas */}
+      <Route path={"/campaigns-hub"}>
+        <AppLayout><CampaignsHub /></AppLayout>
       </Route>
-      <Route path={"/ai-audit"}>
-        <AppLayout>
-          <AiAudit />
-        </AppLayout>
+      <Route path={"/campaigns"}>
+        <AppLayout><CampaignsHub defaultTab="campaigns" /></AppLayout>
+      </Route>
+      <Route path={"/rescue"}>
+        <AppLayout><CampaignsHub defaultTab="reengagement" /></AppLayout>
       </Route>
       <Route path={"/meta-ads"}>
-        <AppLayout>
-          <MetaAdsPage />
-        </AppLayout>
+        <AppLayout><CampaignsHub defaultTab="meta_ads" /></AppLayout>
       </Route>
-      <Route path="/campaigns">
-        <AppLayout>
-          <CampaignsPage />
-        </AppLayout>
+
+      {/* Hub Agente IA & Automação + rotas legadas */}
+      <Route path={"/ai-studio"}>
+        <AppLayout><AiStudioHub /></AppLayout>
       </Route>
-      <Route path="/contacts">
-        <AppLayout>
-          <ContactsPage />
-        </AppLayout>
+      <Route path={"/agente-simulador"}>
+        <AppLayout><AiStudioHub defaultTab="triage" /></AppLayout>
       </Route>
-      <Route path="/rescue">
-        <AppLayout>
-          <RescuePage />
-        </AppLayout>
+      <Route path={"/automation"}>
+        <AppLayout><AiStudioHub defaultTab="channels" /></AppLayout>
       </Route>
-      <Route path="/vendor-keys">
-        <AppLayout>
-          <VendorApiKeys />
-        </AppLayout>
+      <Route path={"/flows"}>
+        <AppLayout><AiStudioHub defaultTab="flows" /></AppLayout>
       </Route>
-      <Route path="/automation">
-        <AppLayout>
-          <Automation />
-        </AppLayout>
+      <Route path={"/agents"}>
+        <AppLayout><AiStudioHub defaultTab="legacy_agents" /></AppLayout>
       </Route>
-      {/* Rotas antigas mantidas (deep-links) — redirecionam para a área unificada */}
-      <Route path="/flows">
-        <AppLayout>
-          <Flows />
-        </AppLayout>
+      <Route path={"/ai-audit"}>
+        <AppLayout><AiStudioHub defaultTab="audit" /></AppLayout>
       </Route>
-      <Route path="/agents">
-        <AppLayout>
-          <Agents />
-        </AppLayout>
+
+      {/* Hub Instagram dedicado */}
+      <Route path={"/instagram"}>
+        <AppLayout><InstagramHub /></AppLayout>
       </Route>
-      <Route path="/sellers">
-        <AppLayout>
-          <Sellers />
-        </AppLayout>
+
+      {/* Canais & Coexistência */}
+      <Route path={"/channels"}>
+        <AppLayout><EvolutionInstances /></AppLayout>
       </Route>
-      <Route path="/performance">
-        <AppLayout>
-          <Performance />
-        </AppLayout>
+      <Route path={"/evolution-instances"}>
+        <AppLayout><EvolutionInstances /></AppLayout>
       </Route>
-      <Route path="/coach">
-        <AppLayout>
-          <Coach />
-        </AppLayout>
+
+      {/* Hub Equipe & Performance + rotas legadas */}
+      <Route path={"/team-hub"}>
+        <AppLayout><TeamHub /></AppLayout>
       </Route>
-      <Route path="/agente-simulador">
-        <AppLayout>
-          <AgentSandbox />
-        </AppLayout>
+      <Route path={"/sellers"}>
+        <AppLayout><TeamHub defaultTab="sellers" /></AppLayout>
       </Route>
-      <Route path="/evolution-instances">
-        <AppLayout>
-          <EvolutionInstances />
-        </AppLayout>
+      <Route path={"/team"}>
+        <AppLayout><TeamHub defaultTab="members" /></AppLayout>
+      </Route>
+      <Route path={"/performance"}>
+        <AppLayout><TeamHub defaultTab="performance" /></AppLayout>
+      </Route>
+      <Route path={"/coach"}>
+        <AppLayout><TeamHub defaultTab="coach" /></AppLayout>
+      </Route>
+      <Route path={"/acessos"}>
+        <AppLayout><TeamHub defaultTab="acessos" /></AppLayout>
+      </Route>
+
+      {/* Configurações & API Keys */}
+      <Route path={"/settings"}>
+        <AppLayout><Settings /></AppLayout>
+      </Route>
+      <Route path={"/vendor-keys"}>
+        <AppLayout><VendorApiKeys /></AppLayout>
       </Route>
       {/* Tela antiga desativada — redireciona para o inbox unificado */}
       <Route path="/evolution-inbox">

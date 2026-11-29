@@ -640,389 +640,120 @@ function SellerNotifyCard() {
   );
 }
 
+type SettingsTabKey = "store" | "ai" | "personalization" | "integrations" | "system";
+
+const SETTINGS_TABS: { key: SettingsTabKey; label: string }[] = [
+  { key: "store", label: "Loja & Atendimento" },
+  { key: "ai", label: "IA & Qualificação" },
+  { key: "personalization", label: "Personalização & 2FA" },
+  { key: "integrations", label: "Integrações & Meta" },
+  { key: "system", label: "Sistema & Disco" },
+];
+
 export default function Settings() {
-  const { data: promptData, refetch, isLoading } = trpc.settings.getPrompt.useQuery();
-
-  const [corePrompt, setCorePrompt] = useState("");
-  const [commercialPrompt, setCommercialPrompt] = useState("");
-  const [personalityPrompt, setPersonalityPrompt] = useState("");
-  const [coreHasChanges, setCoreHasChanges] = useState(false);
-  const [commercialHasChanges, setCommercialHasChanges] = useState(false);
-  const [personalityHasChanges, setPersonalityHasChanges] = useState(false);
-
-  const saveMutation = trpc.settings.savePrompt.useMutation({
-    onSuccess: (_data, variables) => {
-      refetch();
-      const layerNames: Record<string, string> = { core: "Núcleo", commercial: "Motor Comercial", personality: "Personalidade" };
-      if (variables.layer === "core") setCoreHasChanges(false);
-      if (variables.layer === "commercial") setCommercialHasChanges(false);
-      if (variables.layer === "personality") setPersonalityHasChanges(false);
-      toast.success(`${layerNames[variables.layer]} salva com sucesso! A IA já está usando a nova configuração.`);
-    },
-    onError: (err) => toast.error("Erro ao salvar: " + err.message),
-  });
-
-  const resetMutation = trpc.settings.resetPrompt.useMutation({
-    onSuccess: (data, variables) => {
-      if (variables.layer === "core") { setCorePrompt(data.defaultPrompt); setCoreHasChanges(false); }
-      if (variables.layer === "commercial") { setCommercialPrompt(data.defaultPrompt); setCommercialHasChanges(false); }
-      if (variables.layer === "personality") { setPersonalityPrompt(data.defaultPrompt); setPersonalityHasChanges(false); }
-      refetch();
-      const layerNames: Record<string, string> = { core: "Núcleo", commercial: "Motor Comercial", personality: "Personalidade" };
-      toast.success(`${layerNames[variables.layer]} restaurada para o padrão.`);
-    },
-    onError: (err) => toast.error("Erro ao restaurar: " + err.message),
-  });
-
-  useEffect(() => {
-    if (promptData) {
-      setCorePrompt(promptData.corePrompt);
-      setCommercialPrompt(promptData.commercialPrompt);
-      setPersonalityPrompt(promptData.personalityPrompt);
-    }
-  }, [promptData]);
-
-  const getPromptValue = (key: LayerKey) => {
-    if (key === "core") return corePrompt;
-    if (key === "commercial") return commercialPrompt;
-    return personalityPrompt;
-  };
-
-  const setPromptValue = (key: LayerKey, value: string) => {
-    if (key === "core") {
-      setCorePrompt(value);
-      setCoreHasChanges(value !== promptData?.corePrompt);
-    }
-    if (key === "commercial") {
-      setCommercialPrompt(value);
-      setCommercialHasChanges(value !== promptData?.commercialPrompt);
-    }
-    if (key === "personality") {
-      setPersonalityPrompt(value);
-      setPersonalityHasChanges(value !== promptData?.personalityPrompt);
-    }
-  };
-
-  const getHasChanges = (key: LayerKey) => {
-    if (key === "core") return coreHasChanges;
-    if (key === "commercial") return commercialHasChanges;
-    return personalityHasChanges;
-  };
-
-  const getIsCustom = (key: LayerKey) => {
-    if (!promptData) return false;
-    if (key === "core") return promptData.coreIsCustom;
-    if (key === "commercial") return promptData.commercialIsCustom;
-    return promptData.personalityIsCustom;
-  };
-
-  const handleSave = (key: LayerKey) => {
-    const value = getPromptValue(key);
-    if (value.trim().length < 10) {
-      toast.error("O prompt deve ter pelo menos 10 caracteres.");
-      return;
-    }
-    saveMutation.mutate({ layer: key, prompt: value.trim() });
-  };
+  const [activeTab, setActiveTab] = useState<SettingsTabKey>("store");
 
   return (
-    <div className="h-full overflow-y-auto">
-      <div className="p-6 space-y-6 max-w-4xl mx-auto pb-12">
-        {/* Header */}
-        <div className="flex items-center gap-3">
-          <div className="p-2.5 rounded-xl bg-primary/10">
-            <SettingsIcon className="h-6 w-6 text-primary" />
+    <div className="h-full flex flex-col bg-background overflow-hidden">
+      {/* Cabeçalho fixo com abas lógicas */}
+      <div className="border-b border-border bg-card px-6 pt-4 shrink-0">
+        <div className="max-w-4xl mx-auto">
+          <div className="flex items-center gap-3 pb-3">
+            <div className="p-2 rounded-xl bg-primary/10">
+              <SettingsIcon className="h-5 w-5 text-primary" />
+            </div>
+            <div>
+              <h1 className="text-lg font-semibold text-foreground leading-tight">Configurações</h1>
+              <p className="text-xs text-muted-foreground">Dados da loja, notificações, comportamento da IA, integrações e segurança</p>
+            </div>
           </div>
-          <div>
-            <h1 className="text-2xl font-bold text-foreground">Configurações</h1>
-            <p className="text-sm text-muted-foreground">Qualificação, comentários da IA, rastreamento e personalização. (Edição do prompt fica em Agentes IA.)</p>
+
+          <div className="flex items-center gap-1 overflow-x-auto" style={{ scrollbarWidth: "none" }}>
+            {SETTINGS_TABS.map((t) => {
+              const isActive = activeTab === t.key;
+              return (
+                <button
+                  key={t.key}
+                  onClick={() => setActiveTab(t.key)}
+                  className={`px-3.5 py-2 text-sm font-medium border-b-2 -mb-px whitespace-nowrap transition-colors ${
+                    isActive
+                      ? "border-primary text-primary"
+                      : "border-transparent text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {t.label}
+                </button>
+              );
+            })}
           </div>
         </div>
+      </div>
 
-        {/* Informações oficiais da loja (anti-invenção de endereço/telefone) */}
-        <BusinessInfoCard />
+      <div className="flex-1 min-h-0 overflow-y-auto">
+        <div className="p-6 space-y-6 max-w-4xl mx-auto pb-12">
+          {activeTab === "store" && (
+            <>
+              <BusinessInfoCard />
+              <VisitHoursCard />
+              <SellerNotifyCard />
+              <AttendanceCard />
+            </>
+          )}
 
-        {/* Como a IA apresenta o veículo (formato da foto) */}
-        <PresentToolCard />
-
-        {/* Número que envia as notificações aos vendedores */}
-        <SellerNotifyCard />
-        <VisitHoursCard />
-
-        {/* Copiloto do Vendedor (sugestões em tempo real) */}
-        <CopilotConfigCard />
-
-        {/* Coach de Vendas (avaliação do atendimento + dicas ao vivo) */}
-        <CoachConfigCard />
-
-        {/* Espaço em disco do servidor */}
-        <StorageCard />
-
-        {/* Auto-qualificação de leads */}
-        <AutoQualifySettings />
-
-        {/* Estilo dos comentários da IA nos leads */}
-        <IaCommentStyleSettings />
-
-        {/* Editor de prompt removido das Configurações — disponível em Agentes IA */}
-        {false && (<>
-        {/* Architecture Overview */}
-        <Card className="bg-card border-border">
-          <CardHeader className="pb-3">
-            <div className="flex items-center gap-2.5">
-              <Info className="h-5 w-5 text-primary" />
-              <div>
-                <CardTitle className="text-card-foreground text-lg">Como funciona o prompt da IA</CardTitle>
-                <CardDescription className="mt-0.5">
-                  O prompt é montado em 4 camadas, na ordem abaixo. Todas as 3 primeiras são editáveis. A 4a é automática.
-                </CardDescription>
-              </div>
-            </div>
-          </CardHeader>
-          <CardContent>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              <div className="p-3 rounded-lg bg-red-500/5 border border-red-500/10 space-y-1">
-                <div className="flex items-center gap-1.5">
-                  <Shield className="h-3.5 w-3.5 text-red-500" />
-                  <p className="font-medium text-xs text-red-500">1. Núcleo</p>
-                  <Badge variant="outline" className="text-[9px] px-1 py-0 border-red-500/30 text-red-500">Editável</Badge>
-                </div>
-                <p className="text-[11px] text-muted-foreground">Regras críticas do sistema. Formato, prioridade, limpeza.</p>
-              </div>
-              <div className="p-3 rounded-lg bg-orange-500/5 border border-orange-500/10 space-y-1">
-                <div className="flex items-center gap-1.5">
-                  <ShoppingCart className="h-3.5 w-3.5 text-orange-500" />
-                  <p className="font-medium text-xs text-orange-500">2. Motor Comercial</p>
-                  <Badge variant="outline" className="text-[9px] px-1 py-0 border-orange-500/30 text-orange-500">Editável</Badge>
-                </div>
-                <p className="text-[11px] text-muted-foreground">Fluxo de venda, busca de veículos, qualificação.</p>
-              </div>
-              <div className="p-3 rounded-lg bg-primary/5 border border-primary/10 space-y-1">
-                <div className="flex items-center gap-1.5">
-                  <Sparkles className="h-3.5 w-3.5 text-primary" />
-                  <p className="font-medium text-xs text-primary">3. Personalidade</p>
-                  <Badge variant="outline" className="text-[9px] px-1 py-0 border-primary/30 text-primary">Editável</Badge>
-                </div>
-                <p className="text-[11px] text-muted-foreground">Tom de voz, estratégia, dados da loja.</p>
-              </div>
-              <div className="p-3 rounded-lg bg-muted/30 border border-border space-y-1">
-                <div className="flex items-center gap-1.5">
-                  <Bot className="h-3.5 w-3.5 text-muted-foreground" />
-                  <p className="font-medium text-xs text-muted-foreground">4. Contexto</p>
-                  <Badge variant="outline" className="text-[9px] px-1 py-0 border-muted-foreground/30 text-muted-foreground">Auto</Badge>
-                </div>
-                <p className="text-[11px] text-muted-foreground">Nome, telefone, lead, histórico. Montado automaticamente.</p>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* Editable Layers */}
-        {LAYERS.map((layer) => {
-          const value = getPromptValue(layer.key);
-          const hasChanges = getHasChanges(layer.key);
-          const isCustom = getIsCustom(layer.key);
-          const charCount = value.length;
-          const lineCount = value.split("\n").length;
-
-          return (
-            <Card key={layer.key} className={`bg-card ${layer.borderColor} ring-1 ${hasChanges ? "ring-yellow-500/30" : isCustom ? `ring-${layer.key === "core" ? "red" : layer.key === "commercial" ? "orange" : "primary"}-500/20` : "ring-border"}`}>
-              <CardHeader className="pb-4">
-                <div className="flex items-center justify-between">
+          {activeTab === "ai" && (
+            <>
+              <PresentToolCard />
+              <Card className="bg-card border-border">
+                <CardHeader className="pb-4">
                   <div className="flex items-center gap-2.5">
-                    {layer.icon}
+                    <Timer className="h-5 w-5 text-primary" />
                     <div>
-                      <CardTitle className="text-card-foreground text-base flex items-center gap-2">
-                        {layer.title}
-                        <Badge variant="outline" className={`text-[10px] ${layer.badgeColor}`}>
-                          Editável
-                        </Badge>
-                      </CardTitle>
+                      <CardTitle className="text-card-foreground text-base">Tempo de Agrupamento de Mensagens</CardTitle>
                       <CardDescription className="mt-0.5 text-xs">
-                        {layer.description}
+                        Quando o cliente envia várias mensagens em sequência, a IA aguarda esse tempo antes de responder de uma só vez.
                       </CardDescription>
                     </div>
                   </div>
-                  <div className="flex items-center gap-2">
-                    {isCustom ? (
-                      <Badge variant="outline" className={`text-xs ${layer.badgeColor}`}>
-                        Personalizado
-                      </Badge>
-                    ) : (
-                      <Badge variant="outline" className="text-xs border-muted-foreground/30 text-muted-foreground">
-                        Padrão
-                      </Badge>
-                    )}
-                  </div>
-                </div>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                {/* Textarea */}
-                {isLoading ? (
-                  <div className={`${layer.minHeight} bg-muted rounded-lg animate-pulse`} />
-                ) : (
-                  <div className="relative">
-                    <Textarea
-                      value={value}
-                      onChange={(e) => setPromptValue(layer.key, e.target.value)}
-                      className={`${layer.minHeight} bg-input border-border font-mono text-sm leading-relaxed resize-y`}
-                      placeholder={layer.placeholder}
-                    />
-                    <div className="absolute bottom-2 right-2 flex items-center gap-3 text-[10px] text-muted-foreground/60">
-                      <span>{charCount} caracteres</span>
-                      <span>{lineCount} linhas</span>
-                    </div>
-                  </div>
-                )}
+                </CardHeader>
+                <CardContent>
+                  <DebounceConfig />
+                </CardContent>
+              </Card>
+              <AutoQualifySettings />
+              <IaCommentStyleSettings />
+              <CopilotConfigCard />
+              <CoachConfigCard />
+            </>
+          )}
 
-                {/* Action Buttons */}
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <AlertDialog>
-                      <AlertDialogTrigger asChild>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          className="gap-1.5 text-muted-foreground"
-                          disabled={!isCustom || resetMutation.isPending}
-                        >
-                          <RotateCcw className="h-3.5 w-3.5" />
-                          Restaurar Padrão
-                        </Button>
-                      </AlertDialogTrigger>
-                      <AlertDialogContent className="bg-card border-border">
-                        <AlertDialogHeader>
-                          <AlertDialogTitle className="text-card-foreground flex items-center gap-2">
-                            <AlertTriangle className="h-5 w-5 text-yellow-500" />
-                            Restaurar {layer.title} para o padrão?
-                          </AlertDialogTitle>
-                          <AlertDialogDescription>
-                            Isso vai substituir a configuração personalizada pela padrão do sistema para esta camada.
-                            As outras camadas não serão afetadas.
-                          </AlertDialogDescription>
-                        </AlertDialogHeader>
-                        <AlertDialogFooter>
-                          <AlertDialogCancel className="bg-input border-border">Cancelar</AlertDialogCancel>
-                          <AlertDialogAction
-                            onClick={() => resetMutation.mutate({ layer: layer.key })}
-                            className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-                          >
-                            Restaurar Padrão
-                          </AlertDialogAction>
-                        </AlertDialogFooter>
-                      </AlertDialogContent>
-                    </AlertDialog>
+          {activeTab === "personalization" && (
+            <PersonalizationCard />
+          )}
 
-                    {hasChanges && (
-                      <span className="text-xs text-yellow-500 flex items-center gap-1">
-                        <AlertTriangle className="h-3 w-3" />
-                        Alterações não salvas
-                      </span>
-                    )}
-                  </div>
-
-                  <Button
-                    onClick={() => handleSave(layer.key)}
-                    disabled={!hasChanges || saveMutation.isPending}
-                    size="sm"
-                    className="gap-1.5"
-                  >
-                    {saveMutation.isPending ? (
-                      <>Salvando...</>
-                    ) : (
-                      <>
-                        <Save className="h-4 w-4" />
-                        Salvar
-                      </>
-                    )}
+          {activeTab === "integrations" && (
+            <>
+              <WhatsAppConnectCard />
+              <MetaCapiCard />
+              <Card className="bg-card border-border">
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-card-foreground text-base">Chaves de API (Extensão / Integrações)</CardTitle>
+                  <CardDescription className="text-xs">
+                    Gerencie chaves de acesso de vendedores e integrações externas.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <Button variant="outline" size="sm" onClick={() => { window.location.href = "/vendor-keys"; }}>
+                    Abrir Gerenciador de API Keys
                   </Button>
-                </div>
+                </CardContent>
+              </Card>
+            </>
+          )}
 
-                {/* Last saved info */}
-                {isCustom && !hasChanges && (
-                  <div className="flex items-center gap-1.5 text-xs text-green-500/80">
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    Configuração personalizada ativa.
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-          );
-        })}
-        </>)}
-
-        {/* Debounce / Agrupamento de mensagens */}
-        <Card className="bg-card border-border ring-1 ring-primary/20">
-          <CardHeader className="pb-4">
-            <div className="flex items-center gap-2.5">
-              <Timer className="h-5 w-5 text-primary" />
-              <div>
-                <CardTitle className="text-card-foreground text-base">Tempo de Agrupamento de Mensagens</CardTitle>
-                <CardDescription className="mt-0.5 text-xs">
-                  Quando o cliente envia várias mensagens em sequência, a IA espera esse tempo após a última mensagem antes de responder.
-                  Isso evita respostas duplicadas e permite que a IA processe todas as mensagens de uma vez.
-                </CardDescription>
-              </div>
-            </div>
-          </CardHeader>
-          <CardContent>
-            <DebounceConfig />
-          </CardContent>
-        </Card>
-
-        {/* Layer 4: Context (Info only) — removido das Configurações */}
-        {false && (
-        <Card className="bg-card border-border">
-          <CardHeader className="pb-3">
-            <div className="flex items-center gap-2.5">
-              <Bot className="h-5 w-5 text-muted-foreground" />
-              <div>
-                <CardTitle className="text-card-foreground text-base flex items-center gap-2">
-                  Camada 4: Contexto Dinâmico
-                  <Badge variant="outline" className="text-[10px] border-muted-foreground/30 text-muted-foreground">
-                    Automático
-                  </Badge>
-                </CardTitle>
-                <CardDescription className="mt-0.5 text-xs">
-                  Montado automaticamente a cada mensagem. Inclui nome do cliente, telefone, dados do lead e histórico da conversa.
-                </CardDescription>
-              </div>
-            </div>
-          </CardHeader>
-          <CardContent>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs text-muted-foreground">
-              <div className="p-3 rounded-lg bg-muted/30 space-y-1">
-                <p className="font-medium text-card-foreground">Dados do cliente</p>
-                <p>Nome, telefone, observações do contato. Injetados automaticamente do CRM.</p>
-              </div>
-              <div className="p-3 rounded-lg bg-muted/30 space-y-1">
-                <p className="font-medium text-card-foreground">Dados do lead</p>
-                <p>Veículo de interesse, troca, pagamento, notas. Marcados como "podem estar desatualizados".</p>
-              </div>
-              <div className="p-3 rounded-lg bg-muted/30 space-y-1">
-                <p className="font-medium text-card-foreground">Histórico de mensagens</p>
-                <p>Últimas 30 mensagens da conversa. A IA usa para manter contexto e continuidade.</p>
-              </div>
-              <div className="p-3 rounded-lg bg-muted/30 space-y-1">
-                <p className="font-medium text-card-foreground">Estado da conversa</p>
-                <p>Se a conversa foi reativada (cliente retornou), a IA é informada para cumprimentar pelo retorno.</p>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-        )}
-
-        {/* WhatsApp Embedded Signup */}
-        <WhatsAppConnectCard />
-
-        {/* Meta Conversions API - tracking avançado */}
-        <MetaCapiCard />
-
-        {/* Atendimento: CSAT + carência */}
-        <AttendanceCard />
-
-        {/* Personalização: etiquetas, funil, permissões */}
-        <PersonalizationCard />
+          {activeTab === "system" && (
+            <StorageCard />
+          )}
+        </div>
       </div>
     </div>
   );

@@ -3,51 +3,52 @@ import { trpc } from "@/lib/trpc";
 import ConversationList from "@/components/ConversationList";
 import ChatView from "@/components/ChatView";
 import ConversationPanel from "@/components/ConversationPanel";
-import { MessageSquare, PanelRightOpen, PanelRightClose, Building2, Smartphone, Instagram } from "lucide-react";
+import { MessageSquare, PanelRightOpen, PanelRightClose, Building2, Smartphone, Instagram, Bot } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useSearch } from "wouter";
 
 /**
- * Inbox unificado — uma única caixa de entrada.
- * Seletor de fonte no topo: Matriz (Cloud API oficial) + instâncias Evolution (vendedores).
+ * Inbox unificado — Coexistência (API Oficial), Triagem IA, Instagram e conectores.
  */
 export default function Inbox() {
   const [selectedConversationId, setSelectedConversationId] = useState<number | null>(null);
-  const [showPanel, setShowPanel] = useState(false);
-  // "matriz" = WhatsApp oficial (Cloud API + Instagram/Facebook); ou nome da instância Evolution
+  // Em telas largas (xl+), já abre o painel de resumo do lead para produtividade
+  const [showPanel, setShowPanel] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerWidth >= 1280 : false,
+  );
   const [source, setSource] = useState<string>("matriz");
   const searchString = useSearch();
 
-  const { data: instances } = trpc.evolution.listInstances.useQuery(undefined, {
-    refetchInterval: 30000,
-  });
-  // Contas Zernio (coexistência oficial) — cada uma é uma aba/instância separada
-  const { data: zernioInstances } = trpc.zernio.listInstances.useQuery(undefined, {
-    refetchInterval: 60000,
-  });
-  // Números de API Oficial adicionais — cada um é uma aba própria
+  const { data: teamMe } = trpc.teamAuth.me.useQuery();
+  const isVendedor = teamMe?.isTeamMember && teamMe?.teamMember?.cargo === "vendedor";
+
   const { data: officialInstances } = trpc.whatsappNumber.listInstances.useQuery(undefined, {
     refetchInterval: 60000,
   });
-  // Contas de Instagram (multi-conta) — cada uma vira uma aba própria
-  const { data: igAccounts } = trpc.settings.getInstagramAccounts.useQuery(undefined, {
+  const { data: zernioInstances } = trpc.zernio.listInstances.useQuery(undefined, {
     refetchInterval: 60000,
   });
-  // Aba Matriz pode ser escondida (quem migrou 100% para instâncias/números próprios)
+  const { data: instances } = trpc.evolution.listInstances.useQuery(undefined, {
+    refetchInterval: 30000,
+  });
+  const { data: igAccounts } = trpc.settings.getInstagramAccounts.useQuery(undefined, {
+    refetchInterval: 60000,
+    enabled: !isVendedor,
+  });
   const { data: globalStatus } = trpc.settings.getGlobalStatus.useQuery(undefined, {
     refetchInterval: 60000,
   });
-  const matrizHidden = globalStatus?.matrizHidden === true;
+  const matrizHidden = globalStatus?.matrizHidden === true || isVendedor;
 
-  // Se a Matriz está escondida e a fonte atual é "matriz", pula para a 1ª instância disponível
+  // Se Matriz está oculta ou é vendedor, seleciona automaticamente a 1ª instância real disponível
   useEffect(() => {
     if (!matrizHidden || source !== "matriz") return;
     const first =
-      (instances || [])[0]?.instanceName ||
+      ((officialInstances || [])[0] as any)?.instanceName ||
       (zernioInstances || [])[0]?.instanceName ||
-      ((officialInstances || [])[0] as any)?.instanceName;
+      (instances || [])[0]?.instanceName;
     if (first) setSource(first);
-  }, [matrizHidden, source, instances, zernioInstances, officialInstances]);
+  }, [matrizHidden, source, officialInstances, zernioInstances, instances]);
 
   const utils = trpc.useUtils();
 
@@ -84,86 +85,102 @@ export default function Inbox() {
 
   return (
     <div className="h-full flex flex-col overflow-hidden">
-      {/* ── Seletor de fonte (instância) ── */}
-      <div className="shrink-0 flex items-center gap-1 px-3 py-1.5 border-b border-border bg-sidebar overflow-x-auto" style={{ scrollbarWidth: "none" }}>
+      {/* ── Seletor de canal/instância (Números Oficiais/Coexistência em destaque) ── */}
+      <div className="shrink-0 flex items-center gap-1.5 px-3 py-2 border-b border-border bg-card overflow-x-auto" style={{ scrollbarWidth: "none" }}>
+        {/* 1) Números Oficiais & Coexistência (protagonistas) */}
+        {(officialInstances || []).map((inst: any) => {
+          const isAiTriage = inst.mode === "agent_v2";
+          const isActive = source === inst.instanceName;
+          return (
+            <button
+              key={inst.instanceName}
+              onClick={() => { setSource(inst.instanceName); setSelectedConversationId(null); }}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-all shrink-0 border ${
+                isActive
+                  ? "bg-primary text-primary-foreground border-primary shadow-xs"
+                  : "bg-secondary/70 text-foreground/80 border-transparent hover:bg-accent hover:text-foreground"
+              }`}
+              title={`${isAiTriage ? "IA Triagem (V2)" : "Coexistência Oficial"} — ${inst.phone || ""}`}
+            >
+              {statusDot(inst.status)}
+              {isAiTriage ? <Bot className="h-3.5 w-3.5" /> : <Smartphone className="h-3.5 w-3.5" />}
+              <span>{inst.displayName || inst.phone || "Oficial"}</span>
+              {isAiTriage && (
+                <span className={`text-[9px] uppercase font-semibold px-1.5 py-0.2 rounded ${
+                  isActive ? "bg-white/20 text-white" : "bg-primary/10 text-primary"
+                }`}>
+                  IA
+                </span>
+              )}
+            </button>
+          );
+        })}
+
+        {/* 2) Matriz (se ativa e não for vendedor) */}
         {!matrizHidden && (
-        <button
-          onClick={() => { setSource("matriz"); setSelectedConversationId(null); }}
-          className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap transition-colors shrink-0 ${
-            source === "matriz"
-              ? "bg-primary text-primary-foreground"
-              : "bg-secondary text-muted-foreground hover:text-foreground"
-          }`}
-        >
-          <Building2 className="h-3 w-3" />
-          Matriz (oficial)
-        </button>
+          <button
+            onClick={() => { setSource("matriz"); setSelectedConversationId(null); }}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-all shrink-0 border ${
+              source === "matriz"
+                ? "bg-primary text-primary-foreground border-primary shadow-xs"
+                : "bg-secondary/70 text-foreground/80 border-transparent hover:bg-accent hover:text-foreground"
+            }`}
+          >
+            <Building2 className="h-3.5 w-3.5" />
+            Matriz
+          </button>
         )}
-        {/* Abas do Instagram Direct — uma por conta (multi-conta). Sem contas
-            configuradas, mostra uma aba geral "Instagram". */}
-        {(igAccounts && igAccounts.length > 0
+
+        {/* 3) Instagram Direct (apenas para admin/gerente) */}
+        {!isVendedor && (igAccounts && igAccounts.length > 0
           ? igAccounts.map((a: any) => ({ src: `ig:${a.igId}`, label: a.name || a.igId }))
           : [{ src: "instagram", label: "Instagram" }]
         ).map((tab) => (
           <button
             key={tab.src}
             onClick={() => { setSource(tab.src); setSelectedConversationId(null); }}
-            className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap transition-colors shrink-0 ${
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-all shrink-0 border ${
               source === tab.src
-                ? "bg-pink-600 text-white"
-                : "bg-secondary text-muted-foreground hover:text-foreground"
+                ? "bg-pink-600 text-white border-pink-600 shadow-xs"
+                : "bg-secondary/70 text-foreground/80 border-transparent hover:bg-accent hover:text-foreground"
             }`}
           >
-            <Instagram className="h-3 w-3" />
+            <Instagram className="h-3.5 w-3.5" />
             {tab.label}
+          </button>
+        ))}
+
+        {/* 4) Zernio & Evolution (se existirem) */}
+        {(zernioInstances || []).map((inst: any) => (
+          <button
+            key={inst.instanceName}
+            onClick={() => { setSource(inst.instanceName); setSelectedConversationId(null); }}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-all shrink-0 border ${
+              source === inst.instanceName
+                ? "bg-blue-600 text-white border-blue-600 shadow-xs"
+                : "bg-secondary/70 text-foreground/80 border-transparent hover:bg-accent hover:text-foreground"
+            }`}
+            title={`Zernio (coexistência) — ${inst.phone || ""}`}
+          >
+            {statusDot(inst.status)}
+            <MessageSquare className="h-3.5 w-3.5" />
+            {inst.displayName || inst.phone || "Zernio"}
           </button>
         ))}
         {(instances || []).map((inst: any) => (
           <button
             key={inst.id}
             onClick={() => { setSource(inst.instanceName); setSelectedConversationId(null); }}
-            className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap transition-colors shrink-0 ${
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-all shrink-0 border ${
               source === inst.instanceName
-                ? "bg-green-600 text-white"
-                : "bg-secondary text-muted-foreground hover:text-foreground"
+                ? "bg-emerald-600 text-white border-emerald-600 shadow-xs"
+                : "bg-secondary/70 text-foreground/80 border-transparent hover:bg-accent hover:text-foreground"
             }`}
             title={inst.status === "connected" ? "Conectada" : "Desconectada"}
           >
             {statusDot(inst.status)}
-            <Smartphone className="h-3 w-3" />
+            <Smartphone className="h-3.5 w-3.5" />
             {inst.displayName || inst.instanceName}
-          </button>
-        ))}
-        {(zernioInstances || []).map((inst: any) => (
-          <button
-            key={inst.instanceName}
-            onClick={() => { setSource(inst.instanceName); setSelectedConversationId(null); }}
-            className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap transition-colors shrink-0 ${
-              source === inst.instanceName
-                ? "bg-blue-600 text-white"
-                : "bg-secondary text-muted-foreground hover:text-foreground"
-            }`}
-            title={`Zernio (coexistência) — ${inst.phone || ""}`}
-          >
-            {statusDot(inst.status)}
-            <MessageSquare className="h-3 w-3" />
-            {inst.displayName || inst.phone || "Zernio"}
-          </button>
-        ))}
-        {(officialInstances || []).map((inst: any) => (
-          <button
-            key={inst.instanceName}
-            onClick={() => { setSource(inst.instanceName); setSelectedConversationId(null); }}
-            className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap transition-colors shrink-0 ${
-              source === inst.instanceName
-                ? "bg-primary text-primary-foreground"
-                : "bg-secondary text-muted-foreground hover:text-foreground"
-            }`}
-            title={`API Oficial — ${inst.phone || ""}`}
-          >
-            {statusDot(inst.status)}
-            <Building2 className="h-3 w-3" />
-            {inst.displayName || inst.phone || "Oficial"}
           </button>
         ))}
       </div>

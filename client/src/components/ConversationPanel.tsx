@@ -344,17 +344,43 @@ ${(lead as any).notes || "N/A"}
     }
   };
 
+  // Aba do painel lateral: "lead" mostra Funil + Contato + Veículo/Troca de imediato; "control" mostra IA/Fluxo/Atendente/Transferência
+  const [panelTab, setPanelTab] = useState<"lead" | "control">("lead");
+
   if (!conversation) return null;
 
   return (
-    <div className="h-full flex flex-col bg-card border-l border-border overflow-y-auto">
-      {/* Header */}
-      <div className="p-4 border-b border-border shrink-0">
-        <h3 className="text-sm font-semibold text-card-foreground mb-1">Painel de Controle</h3>
-        <p className="text-xs text-muted-foreground">Gerenciar atendimento</p>
+    <div className="h-full flex flex-col bg-card border-l border-border overflow-hidden">
+      {/* Header compacto com 2 abas focadas em produtividade */}
+      <div className="px-3 pt-3 pb-2 border-b border-border shrink-0 space-y-2">
+        <div className="flex items-center justify-between">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Detalhes do Atendimento</h3>
+        </div>
+        <div className="grid grid-cols-2 gap-1 p-1 bg-secondary/70 rounded-lg">
+          <button
+            type="button"
+            onClick={() => setPanelTab("lead")}
+            className={`h-7 rounded-md text-xs font-medium transition-all ${
+              panelTab === "lead" ? "bg-card text-primary shadow-xs" : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            Lead & Funil
+          </button>
+          <button
+            type="button"
+            onClick={() => setPanelTab("control")}
+            className={`h-7 rounded-md text-xs font-medium transition-all ${
+              panelTab === "control" ? "bg-card text-primary shadow-xs" : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            Controle & IA
+          </button>
+        </div>
       </div>
 
+      <div className="flex-1 min-h-0 overflow-y-auto">
       {/* ── ATENDIMENTO (IA + estado + atendente unificados) ── */}
+      {panelTab === "control" && (
       <div className="p-4 border-b border-border shrink-0 space-y-3">
         <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Atendimento</h4>
 
@@ -486,8 +512,10 @@ ${(lead as any).notes || "N/A"}
           </div>
         </div>
       </div>
+      )}
 
       {/* ── FUNIL DE VENDA (dispara eventos Meta CAPI) ── */}
+      {panelTab === "lead" && (
       <div className="p-4 border-b border-border shrink-0">
         <div className="flex items-center justify-between mb-2">
           <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Funil de Venda</h4>
@@ -538,9 +566,10 @@ ${(lead as any).notes || "N/A"}
           </div>
         )}
       </div>
+      )}
 
       {/* ── TRANSFERIR PARA VENDEDOR (só conversas da matriz) ── */}
-      {conversation.channel !== "evolution" && (evoInstances || []).length > 0 && (
+      {panelTab === "control" && conversation.channel !== "evolution" && (evoInstances || []).length > 0 && (
         <div className="p-4 border-b border-border shrink-0">
           <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">Transferir para Vendedor</h4>
           <Select value={transferInstance} onValueChange={(v) => {
@@ -586,7 +615,9 @@ ${(lead as any).notes || "N/A"}
         </div>
       )}
 
-      {/* Contact Info - Editable */}
+      {/* Contact Info + Lead + Linha do Tempo (aba Lead & Funil) */}
+      {panelTab === "lead" && (
+      <>
       <div className="p-4 border-b border-border shrink-0">
         <div className="flex items-center justify-between mb-3">
           <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Contato</h4>
@@ -817,6 +848,9 @@ ${(lead as any).notes || "N/A"}
             <p className="text-xs text-muted-foreground">Sem eventos ainda.</p>
           ) : (timeline || []).map((ev: any) => <TimelineItem key={ev.id} ev={ev} />)}
         </div>
+      </div>
+      </>
+      )}
       </div>
     </div>
   );
