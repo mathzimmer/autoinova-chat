@@ -724,9 +724,12 @@ async function sendSellerNotification(
   const { accessToken, phoneNumberId } = getConfig();
 
   try {
-    // Telefone pro vendedor: sem o 55 e com o 9º dígito (ex: 51997566259).
+    // Telefone pro vendedor: sem o 55 e com o 9º dígito (ex: 51997566259) + link direto wa.me (coexistência).
     const { formatPhoneBRDisplay } = await import("@shared/phone");
     const telefoneFmt = formatPhoneBRDisplay(data.customerPhone);
+    const digitsOnly = String(data.customerPhone || "").replace(/\D/g, "");
+    const waDigits = digitsOnly.length >= 10 && digitsOnly.length <= 11 ? `55${digitsOnly}` : digitsOnly;
+    const waLink = waDigits.length >= 12 ? `https://wa.me/${waDigits}` : "";
 
     // Linhas opcionais: troca e pagamento (só entram se houver dado).
     const trocaTxt = (data.tradeVehicle && data.tradeVehicle.trim())
@@ -735,6 +738,10 @@ async function sendSellerNotification(
       (data.downPayment && String(data.downPayment).trim()) ? `entrada R$ ${String(data.downPayment).trim()}` : ""]
       .filter(Boolean).join(" — ");
     const pgtoTxt = pgto ? `💰 *Pagamento:* ${pgto}\n` : "";
+    const veicTxt = (data.vehicleInterest && data.vehicleInterest.trim())
+      ? data.vehicleInterest.trim()
+      : "A definir com o cliente";
+    const linkTxt = waLink ? `💬 *Chamar no WhatsApp:* ${waLink}\n` : "";
 
     // Build the notification message
     const defaultMessage = `🔔 *Novo Lead Atribuído*\n\n` +
@@ -742,7 +749,8 @@ async function sendSellerNotification(
       `Um novo cliente foi direcionado para você:\n\n` +
       `👤 *Cliente:* ${data.customerName}\n` +
       `📱 *Telefone:* ${telefoneFmt}\n` +
-      `🚗 *Veículo de interesse:* ${data.vehicleInterest}\n` +
+      linkTxt +
+      `🚗 *Veículo de interesse:* ${veicTxt}\n` +
       trocaTxt +
       pgtoTxt +
       `🏪 *Loja:* ${data.storeLocation}\n\n` +
@@ -754,7 +762,8 @@ async function sendSellerNotification(
           .replace(/\{vendedor\}/gi, data.sellerName)
           .replace(/\{cliente\}/gi, data.customerName)
           .replace(/\{telefone\}/gi, telefoneFmt)
-          .replace(/\{veiculo\}/gi, data.vehicleInterest)
+          .replace(/\{link\}/gi, waLink)
+          .replace(/\{veiculo\}/gi, veicTxt)
           .replace(/\{troca\}/gi, data.tradeVehicle || "")
           .replace(/\{pagamento\}/gi, pgto)
           .replace(/\{resumo\}/gi, data.conversationSummary)

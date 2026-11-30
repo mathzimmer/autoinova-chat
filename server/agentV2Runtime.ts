@@ -167,21 +167,28 @@ export async function respondAgentV2Generic(conversationId: number, sender: Agen
       const { emitConversationUpdate } = await import("./socket");
       emitConversationUpdate(conversationId, { aiActive: false, routingState: "handed_off" });
 
-      const assigned = await assignSellerRoundRobin(conversationId, { phone: conv.phone || undefined, contactName: conv.contactName || undefined });
+      const assigned = await assignSellerRoundRobin(conversationId, {
+        phone: conv.phone || undefined,
+        contactName: conv.contactName || undefined,
+        preferredStore: L.lojaPreferida || undefined,
+      });
       if (assigned?.seller?.phone) {
+        const lojaLabel = assigned.routingMode === "global_round_robin"
+          ? `${assigned.storeLocation} (rodízio geral)`
+          : assigned.storeLocation;
         const notif = await sendSellerNotification(assigned.seller.phone, {
           sellerName: assigned.seller.name,
           customerName: conv.contactName || L.nome || "Cliente",
           customerPhone: conv.phone || "",
           vehicleInterest: vehTitle || L.veiculoInteresse || "",
           conversationSummary: out.handoff.resumo,
-          storeLocation: assigned.storeLocation,
+          storeLocation: lojaLabel,
           tradeVehicle: L.temTroca ? [L.trocaModelo, L.trocaAno, L.trocaKm ? `${L.trocaKm} km` : ""].filter(Boolean).join(" ") : null,
           paymentMethod: L.pagamento,
           downPayment: L.finEntrada,
         });
         const hora = when.toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
-        const nota = `🔁 Lead transferido para ${assigned.seller.name} (${assigned.storeLocation}) em ${hora}.`;
+        const nota = `🔁 Lead transferido para ${assigned.seller.name} (${lojaLabel}) em ${hora}.`;
         const sysMsg = await createMessage({ conversationId, content: nota, senderType: "internal", senderName: "Sistema", messageType: "system" } as any);
         emitNewMessage(conversationId, sysMsg);
         if (notif?.message) {

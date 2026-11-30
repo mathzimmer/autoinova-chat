@@ -2540,24 +2540,90 @@ export async function getDistinctStoreLocations(): Promise<string[]> {
 }
 
 /**
- * Atribui um vendedor à conversa pela fila de rodízio (reusa as primitivas do
- * fluxo: detecção de loja pelo veículo + fila + registro de atribuição).
- * Usado pela tool `transferir_para_vendedor` (handoff da IA).
+ * Resolve o nome exato de `sellers.storeLocation` a partir de um texto livre ou
+ * `vehicles.seller` (ex: "estancia", "Loja 2", "Auto Inova - Matriz").
+ */
+async function resolveSellerStoreLocation(rawStore?: string | null): Promise<string | null> {
+  const target = String(rawStore || "").trim();
+  if (!target) return null;
+  const db = await getDb();
+  if (!db) return target;
+  const rows = await db.selectDistinct({ storeLocation: sellers.storeLocation })
+    .from(sellers)
+    .where(eq(sellers.isActive, true));
+  const locations = rows.map((r) => r.storeLocation).filter(Boolean) as string[];
+  if (locations.length === 0) return target;
+  const normText = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+  const nt = normText(target);
+  // 1) Match exato (case/accent-insensitive)
+  const exact = locations.find((loc) => normText(loc) === nt);
+  if (exact) return exact;
+  // 2) Match por substring (ex: "estancia" bate em "Auto Inova - Estância Velha")
+  const sub = locations.find((loc) => normText(loc).includes(nt) || nt.includes(normText(loc)));
+  if (sub) return sub;
+  // 3) Palavras-chave conhecidas das lojas Auto Inova
+  if (nt.includes("estancia") || nt.includes("portao")) {
+    return locations.find((l) => normText(l).includes("estancia")) || target;
+  }
+  if (nt.includes("loja 2") || nt.includes("lucena") || nt.includes("bom jardim")) {
+    return locations.find((l) => normText(l).includes("loja 2") || normText(l).includes("lucena")) || target;
+  }
+  if (nt.includes("matriz") || nt.includes("castro alves")) {
+    return locations.find((l) => normText(l).includes("matriz")) || target;
+  }
+  return target;
+}
+
+/**
+ * Atribui um vendedor à conversa pela fila de rodízio:
+ *  1) Lead com veículo específico (`vehicleId`) → fila da LOJA onde o carro está.
+ *  2) Lead com loja preferida explícita (`preferredStore`) → fila daquela loja.
+ *  3) Lead genérico (sem carro/loja, ou loja sem vendedor ativo) → rodízio GLOBAL
+ *     justo entre todos os vendedores ativos de vendas das 3 lojas.
  */
 export async function assignSellerRoundRobin(
   conversationId: number,
-  opts?: { phone?: string; contactName?: string },
-): Promise<{ seller: typeof sellers.$inferSelect; storeLocation: string } | null> {
+  opts?: { phone?: string; contactName?: string; preferredStore?: string },
+): Promise<{ seller: typeof sellers.$inferSelect; storeLocation: string; routingMode?: "vehicle_store" | "preferred_store" | "global_round_robin" } | null> {
   const lead = await getLeadByConversationId(conversationId);
+  let seller: typeof sellers.$inferSelect | null = null;
   let storeLocation = "";
+  let routingMode: "vehicle_store" | "preferred_store" | "global_round_robin" = "global_round_robin";
+
+  // 1) Carro específico → loja onde o carro está fisicamente
   if (lead?.vehicleId) {
-    storeLocation = (await getStoreLocationByVehicleId(lead.vehicleId)) || "";
+    const rawVehStore = await getStoreLocationByVehicleId(lead.vehicleId);
+    const resolved = await resolveSellerStoreLocation(rawVehStore);
+    if (resolved) {
+      seller = await getNextSellerInQueue(resolved);
+      if (seller) {
+        storeLocation = resolved;
+        routingMode = "vehicle_store";
+      }
+    }
   }
-  if (!storeLocation) {
-    const stores = await getDistinctStoreLocations();
-    storeLocation = stores[0] || DEFAULT_STORE_LOCATION; // PR #9: constante central
+
+  // 2) Loja preferida mencionada explicitamente pelo cliente
+  if (!seller && opts?.preferredStore) {
+    const resolved = await resolveSellerStoreLocation(opts.preferredStore);
+    if (resolved) {
+      seller = await getNextSellerInQueue(resolved);
+      if (seller) {
+        storeLocation = resolved;
+        routingMode = "preferred_store";
+      }
+    }
   }
-  const seller = await getNextSellerInQueue(storeLocation);
+
+  // 3) Lead genérico (ou loja sem vendedor ativo) → rodízio GLOBAL entre todas as lojas
+  if (!seller) {
+    seller = await getNextByDepartment("vendas");
+    if (seller) {
+      storeLocation = seller.storeLocation || DEFAULT_STORE_LOCATION;
+      routingMode = "global_round_robin";
+    }
+  }
+
   if (!seller) return null;
   await createSellerAssignment({
     sellerId: seller.id,
@@ -2593,13 +2659,14 @@ export async function assignSellerRoundRobin(
             .where(eq(leads.id, lead.id));
         }
         const usr = await getUserByOpenId(`team_member_${matched.id}`).catch(() => null);
+        const modeLabel = routingMode === "vehicle_store" ? storeLocation : `${storeLocation} · rodízio geral`;
         await createTeamNotification({
           userId: usr?.id || matched.id,
           type: "lead_assigned",
           title: `🔔 Novo lead atribuído: ${opts?.contactName || lead?.name || opts?.phone || "Cliente"}`,
           message: lead?.vehicleInterest
-            ? `Interesse: ${lead.vehicleInterest} (${storeLocation})`
-            : `Lead encaminhado para você (${storeLocation}).`,
+            ? `Interesse: ${lead.vehicleInterest} (${modeLabel})`
+            : `Lead encaminhado para você (${modeLabel}).`,
           conversationId,
         });
       }
@@ -2608,14 +2675,22 @@ export async function assignSellerRoundRobin(
     console.error("[AssignSeller] vínculo seller->teamMember falhou:", e);
   }
 
-  return { seller, storeLocation };
+  return { seller, storeLocation, routingMode };
 }
 
 // ─── Rodízio por DEPARTAMENTO (vendas / compras / posvenda) ───────────────────
-// Vendas usa fila por loja (acima). Compras e Pós-venda usam fila GLOBAL própria.
+// Vendas usa fila por loja quando há carro específico, ou fila GLOBAL para leads genéricos.
 export async function listActiveByDepartment(department: string) {
   const db = await getDb();
   if (!db) return [];
+  if (department === "vendas") {
+    return db.select().from(sellers)
+      .where(and(
+        eq(sellers.isActive, true),
+        or(eq(sellers.department, "vendas"), isNull(sellers.department)),
+      ))
+      .orderBy(sellers.sortOrder, sellers.id);
+  }
   return db.select().from(sellers)
     .where(and(eq(sellers.department, department), eq(sellers.isActive, true)))
     .orderBy(sellers.sortOrder, sellers.id);

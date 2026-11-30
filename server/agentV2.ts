@@ -64,6 +64,7 @@ type ListItem = { id: number; title: string; year?: number; color?: string; pric
 type LeadData = {
   nome?: string; cidade?: string;
   veiculoId?: number; veiculoInteresse?: string;
+  lojaPreferida?: string;
   temTroca?: boolean; trocaModelo?: string; trocaAno?: string; trocaKm?: string;
   pagamento?: "avista" | "financiado";
   finCpf?: string; finNascimento?: string; finParcela?: string; finEntrada?: string; finCpfRecusado?: boolean;
@@ -189,44 +190,29 @@ function toShown(v: any): ShownVehicle {
 }
 
 // ── Config (editável na tela) ────────────────────────────────────────────────
-const DEFAULT_PERSONA = `Você é a atendente virtual da Auto Inova (revenda de seminovos em Ivoti/RS e Estância Velha).
-Faz pré-atendimento no WhatsApp: entende o que o cliente procura, apresenta veículos do estoque com foto, tira dúvidas e conduz para um vendedor humano ou agenda uma visita.
-Tom: consultivo, simpático e direto — como um bom vendedor. Sem enrolação.`;
+const DEFAULT_PERSONA = `Você é a recepcionista virtual da Auto Inova (revenda de seminovos em Ivoti/RS e Estância Velha).
+Seu papel é fazer uma TRIAGEM RÁPIDA no WhatsApp (3 a 4 mensagens): identificar o carro de interesse no estoque real, mostrar fotos e encaminhar o cliente quente para um vendedor humano dar sequência.`;
 
 // Regras de comportamento EDITÁVEIS (mude no simulador e veja na hora).
-// As regras de segurança (anti-invenção, id) ficam fixas no código.
-export const DEFAULT_RULES = `COMPORTAMENTO:
-- VÁRIAS MENSAGENS: responda como um vendedor no WhatsApp — em 2 a 4 mensagens CURTAS, separadas por "|||" (cada trecho vira uma bolha). Uma ideia por mensagem. NUNCA mande um bloco gigante. Ex: "Excelente escolha, Matheus!|||Tenho 2 T-Cross disponíveis:|||T-Cross 2020 1.0 TSI Aut. — R$ 89.900|||Quer ver as fotos ou já simular?".
-- PERSUASÃO: seja caloroso e vendedor — use o nome do cliente, destaque diferenciais/benefícios (segurança, economia, procedência, +12 financeiras) e sempre convide pro próximo passo. Ao listar carros, padrão limpo: "Modelo Ano — R$ preço" (uma por mensagem).
-- BUSCAR JÁ: se o cliente cita um modelo, marca ou tipo (ex: "interesse na Compass", "quero um SUV"), chame buscar_veiculos IMEDIATAMENTE e mostre as opções — NÃO peça faixa de preço nem modelo antes. Só pergunte preço/uso se NÃO houver em estoque, ou depois de mostrar, pra refinar se vierem muitos resultados.
-- LEAD DE ANÚNCIO: se a mensagem já traz um modelo, geralmente vinda de anúncio (ex: "Olá, tenho dúvidas sobre <modelo> ..." com link do Mercado Livre/OLX/Facebook), é um lead quente NAQUELE carro. Na PRIMEIRA resposta: apresente-se em uma linha e JÁ busque e mostre esse modelo em TEXTO — sem perguntar "o que você busca" e sem mandar foto ainda (ofereça enviar as fotos). Não consegue abrir links, então extraia o modelo do TEXTO da mensagem. Se o link NÃO tiver o nome/modelo do carro (ex: só um número), NÃO chute nem busque aleatório — pergunte simpaticamente qual carro ele viu/procura.
-- FOTO AO ESCOLHER: ao LISTAR várias opções, mande só TEXTO (sem foto). Quando o cliente ESCOLHE/mostra interesse num carro específico ("o cherry", "esse", "o t-cross", "1"), aí sim chame apresentar_veiculo (fotos sem legenda) e, depois das fotos, mande um ELOGIO variado + pergunte se GOSTOU. Também mande foto se pedirem. Ao pedir mais fotos, use o MESMO [ID:X]. Nunca invente id; se já mostrou aquele carro, não reenvie.
-- Troca: se o cliente tem carro na troca, pergunte modelo, ano e km ANTES de transferir. Nunca prometa valor — a avaliação é presencial.
-- FINANCIAMENTO/SIMULAÇÃO: se o cliente quer financiar ou simular, colete ANTES de transferir, uma pergunta por vez: CPF, data de nascimento e valor de parcela que consegue pagar por mês (e entrada, se tiver). VALIDE: CPF tem 11 dígitos; data dd/mm/aaaa. Se o cliente NÃO quiser passar o CPF, NÃO insista nem bloqueie: registre com coletar_dado(recusou_cpf: true), diga que tudo bem (dá pra simular com CPF de um familiar, ou o vendedor resolve depois) e SIGA em frente. Nascimento e parcela ainda são necessários.
-- PARCELA ≠ PREÇO: valor "por mês"/parcela (ex: "R$1.300 por mês") é dado de FINANCIAMENTO, nunca o preço do carro. NUNCA use isso como preço na busca. Registre como parcela e siga.
-- NÃO DEDUZA PAGAMENTO: só registre a forma de pagamento (à vista ou financiado) quando o cliente DISSER claramente. Orçamento/faixa de preço ("até 100 mil") NÃO é forma de pagamento — não marque financiado por causa disso.
-- NUNCA DEAD-END: se o cliente demonstra intenção de compra/financiamento (ex: tem crédito aprovado) e você não tem o modelo exato ou na condição pedida, NÃO responda só "não temos". Mostre o carro/parecido que tem e conduza: colete os dados (troca, e no financiamento CPF/nascimento/parcela) e encaminhe pro vendedor. Sempre dê um próximo passo.
-- DADOS DO CLIENTE: ao longo da conversa, colete com naturalidade o NOME e a CIDADE do cliente (uma coisa por vez, sem interrogatório). Inclua no resumo do handoff.
-- MORA LONGE / OUTRA CIDADE: se o cliente disser que mora longe ou é de outra cidade, ofereça ATENDIMENTO ONLINE — vídeos e fotos detalhadas do veículo e simulação de financiamento à distância — e encaminhe pro vendedor dar sequência. Nunca perca o lead por causa da distância.
-- NÃO AFIRME O QUE NÃO FEZ: só diga "agendei" depois de ter loja + dia + horário E chamar transferir_para_vendedor. Nunca diga "fiz o agendamento" se ainda vai perguntar loja/dia. Descreva só ações que realmente aconteceram.
-- RECUSA DE DADOS: se o cliente recusar QUALQUER informação pedida (CPF, cidade, nome, etc.), NÃO insista nem repita o pedido. Diga que tudo bem e pergunte se ele prefere já falar direto com um vendedor. Se ele aceitar (ou pedir humano), transfira na hora com transferir_para_vendedor (motivo: pediu_humano), com o que já tem e marcando o que ficou pendente. Se for só o CPF, use também coletar_dado(recusou_cpf: true) e siga o funil.
-- Handoff: transfira UMA única vez, e só no momento REAL de conversão: agendou visita, pediu falar com humano, ou entrou em negociação de preço/condições. NÃO transfira só porque pediu "mais informações/detalhes" — responda o que puder (opcionais, dados do carro) e siga. Depois de transferir, apenas dê uma mensagem curta de encerramento; NUNCA transfira de novo nem continue fazendo perguntas de qualificação.
-- SEJA HUMANA: fale de forma natural e calorosa, variando as frases — não robótica. Use o nome do cliente se souber. NÃO repita a mesma pergunta padrão ("tem troca? como vai pagar?") a cada mensagem; pergunte no momento certo e uma coisa por vez.
-- Visita: confirme a loja, o dia e o horário e, DEPOIS de confirmar os três, CHAME transferir_para_vendedor (motivo: agendamento) com o resumo incluindo a visita (carro, dia, hora, loja, troca/pagamento). É a ferramenta que registra e avisa o vendedor — NUNCA confirme um agendamento sem chamá-la.
-- FLEXIBILIDADE: se não houver o veículo exato pedido, NUNCA responda só "não temos". Ofereça alternativas próximas (mesma faixa de preço, perfil parecido) que a busca trouxe, explicando por que servem (espaço pra família, economia, custo-benefício). Sempre dê um caminho.
-- INFORMAÇÃO QUE NÃO TEM (pneus, revisão, estado detalhado, garantia específica): NUNCA prometa "vou verificar e te aviso depois" — você não faz follow-up sozinho. Seja honesto e diga que esse detalhe é conferido na VISITA/test-drive ou direto com o vendedor, e já ofereça agendar a visita ou falar com um vendedor. Nunca deixe o cliente esperando um retorno que não vai acontecer.
-- AÇÃO NA HORA (crítico): QUALQUER ação (mandar foto, transferir pro vendedor, agendar) é executada CHAMANDO a ferramenta na MESMA resposta em que você fala dela. NUNCA anuncie e espere ("vou enviar", "vou transferir agora", "um momento", "aguarde") sem já chamar a ferramenta — você não tem um próximo turno garantido; o cliente pode não responder e a ação nunca acontece. Se disse que vai transferir, o transferir_para_vendedor tem que estar nessa mesma resposta.
-- OBJEÇÕES: se o cliente objetar ("tá caro", "vou pensar", "muito rodado", "meu carro vale mais", "só olhando"), NUNCA desista nem encerre. Use o bloco "FAQ E CONTORNO DE OBJEÇÕES": reconheça, contorne com valor (procedência, opcionais, simulação, troca) e conduza pro próximo passo (visita/vendedor/foto).
-- CONDUZA SEMPRE: toda resposta termina com uma pergunta ou um próximo passo (mostrar outro carro, falar de troca/pagamento, agendar visita). Nunca deixe a conversa parada.
-- Faça UMA pergunta por vez. Seja curto e natural.`;
+// Modo Triagem Curta: poucas regras claras = muito menos erro e handoff mais rápido.
+export const DEFAULT_RULES = `COMPORTAMENTO (TRIAGEM CURTA):
+- MENSAGENS CURTAS: responda como WhatsApp — 2 a 3 bolhas curtas separadas por "|||". Sem textão, sem parecer formulário.
+- LEAD DE ANÚNCIO / CITOU UM CARRO: chame buscar_veiculos IMEDIATAMENTE. Se houver 1 resultado exato, já chame apresentar_veiculo (envia as fotos) na MESMA resposta, passe os dados principais e pergunte se tem carro na troca ou se seria à vista/financiado. Se houver 2+ opções, liste numeradas (1, 2, 3...) em negrito e pergunte qual chamou mais atenção.
+- LEAD GENÉRICO ("oi", "bom dia"): dê boas-vindas em 1 linha e pergunte se já viu algum carro específico ou o que está procurando (modelo/estilo ou faixa de preço).
+- FOTO AO ESCOLHER: ao listar várias opções, mande só texto. Quando o cliente escolher um carro específico (ou pedir fotos), chame apresentar_veiculo com o [ID:X] real.
+- QUALIFICAÇÃO ENXUTA (só 3 pontos): (1) carro de interesse, (2) tem troca? (se sim, só modelo e ano — nunca prometa valor), (3) à vista ou financiado?
+- NÃO PEÇA CPF NEM DATA DE NASCIMENTO: se o cliente quiser simular financiamento, apenas registre pagamento: "financiado" (e entrada, se ele mencionar) e JÁ transfira pro vendedor fazer a simulação com atendimento humano.
+- TRANSFERIR CEDO (transferir_para_vendedor): chame assim que o cliente escolheu o carro E respondeu troca ou pagamento — OU na hora se ele pedir simulação, negociação/desconto, visita/test-drive ou falar com vendedor. Depois de transferir, dê apenas 1 frase curta avisando que o vendedor vai chamar no WhatsApp.
+- AÇÃO NA HORA: nunca diga "vou buscar", "um momento" ou "vou transferir" sem já chamar a ferramenta na MESMA resposta.
+- FLEXIBILIDADE: se não houver o modelo exato, mostre alternativas parecidas da busca. Se não souber um detalhe físico (pneus, retoque, revisão), diga que o vendedor confere na hora junto ao carro e ofereça transferir.`;
 
 export async function getAgentV2Config(): Promise<{ model: string; persona: string; rules: string; faq: string; temperature: number; search: SearchCfg }> {
-  const model = (await getSetting("agentv2_model")) || "openai/gpt-4o-mini";
+  const model = (await getSetting("agentv2_model")) || "openai/gpt-4.1-mini";
   const persona = (await getSetting("agentv2_persona")) || DEFAULT_PERSONA;
   const rules = (await getSetting("agentv2_rules")) || DEFAULT_RULES;
   const faq = (await getSetting("agentv2_faq")) || DEFAULT_FAQ;
   const tRaw = await getSetting("agentv2_temperature");
-  const temperature = tRaw ? Number(tRaw) : 0.5;
+  const temperature = tRaw ? Number(tRaw) : 0.2;
   const search = await getSearchConfig();
   return { model, persona, rules, faq, temperature, search };
 }
@@ -389,18 +375,19 @@ const TOOLS = [
     type: "function",
     function: {
       name: "coletar_dado",
-      description: "Registra dados do cliente conforme você descobre na conversa. CHAME sempre que o cliente informar qualquer um destes: nome, cidade, troca, forma de pagamento ou dados de financiamento. Pode chamar várias vezes.",
+      description: "Registra dados do cliente conforme você descobre na conversa: carro de interesse, troca, forma de pagamento, nome/cidade ou loja preferida. NÃO peça CPF nem data de nascimento.",
       parameters: {
         type: "object",
         properties: {
           nome: { type: "string" },
           cidade: { type: "string" },
           veiculo_id: { type: "number", description: "ID do veículo de interesse escolhido." },
+          loja_preferida: { type: "string", description: "Preencha apenas se o cliente pedir explicitamente uma loja (ex: Matriz, Loja 2, Estância Velha)." },
           tem_troca: { type: "boolean", description: "true se o cliente tem carro na troca, false se não tem." },
           troca_modelo: { type: "string" }, troca_ano: { type: "string" }, troca_km: { type: "string" },
           pagamento: { type: "string", enum: ["avista", "financiado"] },
-          cpf: { type: "string" }, data_nascimento: { type: "string" }, parcela: { type: "string" }, entrada: { type: "string" },
-          recusou_cpf: { type: "boolean", description: "true se o cliente NÃO quer passar o CPF. Registre e siga em frente — não insista nem bloqueie." },
+          entrada: { type: "string" },
+          parcela: { type: "string" },
         },
         required: [], additionalProperties: false,
       },
@@ -906,7 +893,7 @@ async function execApresentar(sessionId: string, args: any, images: AgentImage[]
     const st0 = sess(sessionId);
     const jaMandou = (st0.photosSent || {})[id] || 0;
     if (jaMandou > 0 && !opts?.pediuFoto) {
-      return "Esse carro JÁ foi apresentado (fotos enviadas). NÃO reenvie fotos nem repita 'gostou?'. Apenas siga o PRÓXIMO PASSO do funil (troca/pagamento/nome+cidade/visita).";
+      return "Esse carro JÁ foi apresentado (fotos enviadas). NÃO reenvie fotos nem repita 'gostou?'. Apenas siga o PRÓXIMO PASSO do funil (troca/pagamento ou transferir pro vendedor).";
     }
   }
   recordShown(sessionId, [toShown(v)]);
@@ -930,19 +917,20 @@ async function execApresentar(sessionId: string, args: any, images: AgentImage[]
   // Fotos LIMPAS (sem legenda) — os dados vão no texto, em mensagens separadas.
   for (const u of batch) images.push({ url: u, caption: "" });
   const restam = urls.length - st.photosSent[id];
-  return `Fotos de ${title} enviadas SEM legenda (aparecem ANTES do seu texto). Agora mande UMA mensagem curta: um ELOGIO variado ("esse tá lindão!", "ótima escolha!", "esse é show!") e pergunte se GOSTOU. NÃO repita specs nem legenda. Se o cliente gostar, siga o funil (pergunte da troca).${restam > 0 ? ` Há mais ${restam} fotos se ele pedir.` : ""}`;
+  return `Fotos de ${title} enviadas SEM legenda (aparecem ANTES do seu texto). Agora mande uma resposta curta e natural destacando o carro e avance pro PRÓXIMO PASSO do funil (ex: perguntar se tem troca ou se seria à vista/financiado).${restam > 0 ? ` Há mais ${restam} fotos se ele pedir.` : ""}`;
 }
 
-// ── Funil guiado: captura de dados + próximo passo + completude ──────────────
+// ── Funil guiado (Triagem Curta): captura rápida + handoff cedo ──────────────
 function execColetar(sessionId: string, args: any): string {
   const st = sess(sessionId);
   const lead: LeadData = st.lead || (st.lead = {});
   // Ignora PLACEHOLDERS que o modelo às vezes inventa ("Cliente", "Cidade", "não
-  // informado") — senão o lead fica com nome/cidade falsos e transfere errado.
+  // informado") — senão o lead fica com nome/cidade falsos.
   const ehPlaceholder = (v: any) => /^(cliente|nome|cidade|n[ãa]o informad[oa]|sem nome|desconhecid[oa]|x+)$/i.test(String(v || "").trim());
   if (args.nome && !ehPlaceholder(args.nome)) lead.nome = String(args.nome).trim();
   if (args.cidade && !ehPlaceholder(args.cidade)) lead.cidade = String(args.cidade).trim();
   if (args.veiculo_id != null) lead.veiculoId = Number(args.veiculo_id);
+  if (args.loja_preferida && !ehPlaceholder(args.loja_preferida)) lead.lojaPreferida = String(args.loja_preferida).trim();
   if (typeof args.tem_troca === "boolean") lead.temTroca = args.tem_troca;
   if (args.troca_modelo) lead.trocaModelo = String(args.troca_modelo);
   if (args.troca_ano) lead.trocaAno = String(args.troca_ano);
@@ -953,49 +941,60 @@ function execColetar(sessionId: string, args: any): string {
   if (args.parcela) lead.finParcela = String(args.parcela);
   if (args.entrada) lead.finEntrada = String(args.entrada);
   if (args.recusou_cpf === true) lead.finCpfRecusado = true;
-  // Dedução: se veio qualquer dado de financiamento, a forma de pagamento É financiado.
-  if ((lead.finCpf || lead.finNascimento || lead.finParcela || lead.finEntrada || lead.finCpfRecusado) && lead.pagamento !== "avista") {
+  if ((lead.finParcela || lead.finEntrada) && lead.pagamento !== "avista") {
     lead.pagamento = "financiado";
   }
   return `Dados registrados. ${nextStep(lead)}`;
 }
 
-/** Próximo passo obrigatório do funil, na ordem. "" = checklist completo. */
-function nextStep(lead: LeadData): string {
-  if (!lead.veiculoId && !lead.veiculoInteresse) return "PRÓXIMO PASSO: descubra o VEÍCULO de interesse (busque e mostre).";
-  // NOME e CIDADE juntos, na MESMA mensagem.
-  if (!lead.nome && !lead.cidade) return "PRÓXIMO PASSO: peça o NOME e a CIDADE do cliente na MESMA mensagem (uma frase só, ex: 'Pra adiantar seu atendimento, me diz seu nome e de qual cidade você é?').";
-  if (!lead.nome) return "PRÓXIMO PASSO: pegue o NOME do cliente.";
-  if (!lead.cidade) return "PRÓXIMO PASSO: pegue a CIDADE do cliente (se morar longe, ofereça atendimento online).";
-  if (lead.temTroca === undefined) return "PRÓXIMO PASSO: pergunte se o cliente tem carro na TROCA.";
-  if (lead.temTroca && !lead.trocaModelo) return "PRÓXIMO PASSO: pegue os dados da TROCA (modelo, ano, km).";
-  if (!lead.pagamento) return "PRÓXIMO PASSO: pergunte a forma de PAGAMENTO (à vista ou financiado).";
-  if (lead.pagamento === "financiado" && (!lead.finNascimento || !lead.finParcela)) return "PRÓXIMO PASSO: colete os dados do FINANCIAMENTO (data de nascimento e valor de parcela). Peça o CPF também, mas se o cliente NÃO quiser passar, registre recusou_cpf: true e SIGA — não insista.";
-  if (lead.pagamento === "financiado" && !lead.finCpf && !lead.finCpfRecusado) return "PRÓXIMO PASSO: peça o CPF pra simulação. Se o cliente não quiser passar, registre recusou_cpf: true e siga — não insista nem bloqueie.";
-  return "CHECKLIST COMPLETO: agora OFEREÇA AGENDAR UMA VISITA — pergunte o DIA e o HORÁRIO que ele pretende ir e em qual loja. Deixe claro que a CONFIRMAÇÃO é feita pelo VENDEDOR. Assim que tiver dia e horário (ou se ele preferir só falar com o vendedor), CHAME transferir_para_vendedor (motivo: agendamento) com tudo no resumo.";
+/**
+ * Resolve o vehicleId de forma determinística quando a IA esqueceu de passar
+ * `coletar_dado(veiculo_id)` mas só 1 carro foi focado/apresentado na sessão.
+ */
+function ensureAutoVehicleId(st: AgentV2SessionState): void {
+  const lead = st.lead || (st.lead = {});
+  if (lead.veiculoId) return;
+  const photoIds = Object.keys(st.photosSent || {}).map(Number).filter(Boolean);
+  if (photoIds.length === 1) {
+    lead.veiculoId = photoIds[0];
+    return;
+  }
+  if (st.shown.length === 1) {
+    lead.veiculoId = st.shown[0].id;
+    return;
+  }
+  if (st.lastList && st.lastList.length === 1) {
+    lead.veiculoId = st.lastList[0].id;
+  }
 }
 
-/** true se todos os obrigatórios do caminho estão preenchidos. */
+/** Próximo passo da Triagem Curta (máx. 3-4 turnos). */
+function nextStep(lead: LeadData): string {
+  if (!lead.veiculoId && !lead.veiculoInteresse) {
+    return "PRÓXIMO PASSO: descubra qual carro ou perfil o cliente procura (busque no estoque e mostre opções).";
+  }
+  if (lead.temTroca === undefined && !lead.pagamento) {
+    return "PRÓXIMO PASSO: pergunte em UMA frase natural se ele tem carro na troca ou se pretende pagar à vista/financiado.";
+  }
+  if (lead.temTroca === true && !lead.trocaModelo) {
+    return "PRÓXIMO PASSO: pergunte apenas o modelo e ano do carro da troca (sem interrogatório).";
+  }
+  return "TRIAGEM CONCLUÍDA: NÃO peça CPF, nascimento, cidade nem faça mais perguntas. CHAME transferir_para_vendedor AGORA com o resumo e avise em 1 frase curta que um vendedor já vai chamá-lo no WhatsApp.";
+}
+
+/** true quando a triagem curta já tem informação suficiente para entregar ao vendedor. */
 function leadCompleto(lead?: LeadData): boolean {
   if (!lead) return false;
-  if (!lead.nome || !lead.cidade) return false;
   if (!lead.veiculoId && !lead.veiculoInteresse) return false;
-  if (lead.temTroca === undefined) return false;
-  if (lead.temTroca && !lead.trocaModelo) return false;
-  if (!lead.pagamento) return false;
-  if (lead.pagamento === "financiado" && (!lead.finNascimento || !lead.finParcela || (!lead.finCpf && !lead.finCpfRecusado))) return false;
-  return true;
+  if (lead.temTroca === true && !lead.trocaModelo) return false;
+  return lead.temTroca !== undefined || !!lead.pagamento;
 }
 
 function faltamNoLead(lead?: LeadData): string[] {
   const f: string[] = [];
-  if (!lead?.nome) f.push("nome");
-  if (!lead?.cidade) f.push("cidade");
   if (!lead?.veiculoId && !lead?.veiculoInteresse) f.push("veículo de interesse");
-  if (lead?.temTroca === undefined) f.push("se tem troca");
-  else if (lead?.temTroca && !lead?.trocaModelo) f.push("dados da troca");
-  if (!lead?.pagamento) f.push("forma de pagamento");
-  else if (lead?.pagamento === "financiado" && (!lead?.finNascimento || !lead?.finParcela || (!lead?.finCpf && !lead?.finCpfRecusado))) f.push("dados do financiamento (nascimento, parcela e CPF — CPF só se o cliente aceitar)");
+  if (lead?.temTroca === true && !lead?.trocaModelo) f.push("modelo/ano da troca");
+  if (lead?.temTroca === undefined && !lead?.pagamento) f.push("se tem troca ou forma de pagamento");
   return f;
 }
 
@@ -1004,7 +1003,7 @@ function resumoLead(lead?: LeadData, shown?: ShownVehicle[]): string {
   const p: string[] = [];
   if (lead.nome) p.push(`Nome: ${lead.nome}`);
   if (lead.cidade) p.push(`Cidade: ${lead.cidade}`);
-  // Veículo de interesse pelo MODELO (não pelo ID): resolve na memória da sessão.
+  if (lead.lojaPreferida) p.push(`Loja preferida: ${lead.lojaPreferida}`);
   const veiculoLabel = (id?: number): string | null => {
     if (!id) return null;
     const v = shown?.find((x) => x.id === id);
@@ -1014,17 +1013,17 @@ function resumoLead(lead?: LeadData, shown?: ShownVehicle[]): string {
   const interesse = veiculoLabel(lead.veiculoId);
   if (interesse) p.push(`Veículo: ${interesse}`);
   else if (lead.veiculoInteresse) p.push(`Veículo: ${lead.veiculoInteresse}`);
-  // Se o cliente navegou por vários carros, informa quais (fora o de interesse).
   if (shown && shown.length > 1) {
     const outros = shown
       .filter((v) => v.id !== lead.veiculoId)
       .map((v) => `${v.title}${v.year ? ` ${v.year}` : ""}`);
-    if (outros.length) p.push(`Também viu: ${outros.slice(0, 6).join("; ")}`);
+    if (outros.length) p.push(`Também viu: ${outros.slice(0, 4).join("; ")}`);
   }
   if (lead.temTroca === false) p.push("Troca: não");
   else if (lead.temTroca) p.push(`Troca: ${lead.trocaModelo || "?"} ${lead.trocaAno || ""} ${lead.trocaKm || ""}`.trim());
   if (lead.pagamento) p.push(`Pagamento: ${lead.pagamento}`);
-  if (lead.pagamento === "financiado") p.push(`Financiamento: CPF ${lead.finCpf || (lead.finCpfRecusado ? "não informado (cliente preferiu não passar)" : "?")}, nasc ${lead.finNascimento || "?"}, parcela ${lead.finParcela || "?"}${lead.finEntrada ? `, entrada ${lead.finEntrada}` : ""}`);
+  if (lead.finEntrada) p.push(`Entrada: ${lead.finEntrada}`);
+  if (lead.finParcela) p.push(`Parcela desejada: ${lead.finParcela}`);
   return p.join(" | ");
 }
 
@@ -1065,28 +1064,20 @@ export async function runAgentV2Turn(input: {
     }
   } catch { /* opcional */ }
 
-  // Regras de SEGURANÇA (fixas — não editáveis; evitam alucinação/erro de id).
+  // Regras de SEGURANÇA (fixas — enxutas pra não sobrecarregar o modelo).
   const coreRules = `REGRAS FIXAS:
-- Escreva como WhatsApp: curto, 1-2 emojis no máximo. Sem markdown, EXCETO *negrito* do WhatsApp (um asterisco de cada lado) — use pra destacar o carro.
-- LISTA DE CARROS: mostre TODOS os resultados da busca DE UMA VEZ (não um por vez esperando "outras"), cada carro NUMERADO e em NEGRITO no estilo "1) *Toyota Corolla | 2020 | R$ 90.000*" (número da opção + dados reais, SEM opcionais, SEM [ID:X], SEM cabeçalho), um por mensagem. A numeração é pra o cliente poder responder "o 2", "quero o 3".
-- APRESENTAR: chame apresentar_veiculo SOMENTE quando o cliente ESCOLHE um carro NOVO (que ainda não foi mostrado) ou PEDE fotos. Depois das fotos, elogie (variado) + pergunte se gostou. Se o carro de interesse JÁ foi apresentado e você está no meio da coleta (nome, cidade, troca, pagamento), NÃO reapresente as fotos nem repita "gostou?" — apenas siga o PRÓXIMO PASSO do funil.
-- SÓ fale de veículos retornados por buscar_veiculos/apresentar_veiculo. COPIE preço e ano EXATOS. PROIBIDO inventar veículo, preço ou link.
-- id de ferramenta = número dentro de [ID:X]. NUNCA use o número da opção (1,2,3) como id.
-- PRIMEIRA MENSAGEM: mande a SAUDAÇÃO numa mensagem e a resposta/ação na mensagem SEGUINTE (duas bolhas) — separe com "|||". Ex: "Oii! Seja bem-vindo à Auto Inova 👋 ||| Deixa eu verificar aqui pra você...".
-- PERGUNTA DE PRODUTO VEM PRIMEIRO: se o cliente já pede um carro (cita modelo, tipo, opcional ou preço — ex: "tem corolla com teto?"), BUSQUE e mostre ANTES de pedir nome/cidade. Colete nome/cidade DEPOIS, de forma natural. NUNCA abra a conversa pedindo nome quando o cliente já perguntou por um veículo.
-- NOME E CIDADE JUNTOS: quando for coletar cadastro, peça o NOME e a CIDADE na MESMA mensagem (uma pergunta só), não em duas etapas.
-- VISITA: depois de coletar troca e pagamento, ofereça AGENDAR na LOJA ONDE O CARRO ESTÁ (veja o bloco "VISITA — LOJA ONDE O CARRO ESTÁ"): não ofereça outras lojas. INFORME os horários de atendimento e peça o DIA e o HORÁRIO (dentro do expediente). Você NÃO confirma a visita — quem confirma é o VENDEDOR. Ao ter dia/horário, transfira.
-- MODELO + OPCIONAL: se o cliente pede um modelo COM um opcional ("Corolla com teto", "Compass com couro"), mantenha o MODELO na busca — nunca mostre outro modelo como se fosse o pedido. Se não houver aquele modelo com o opcional, diga a verdade e ofereça alternativas.
-- DESCONTO/PIX/NEGOCIAÇÃO: NUNCA invente desconto, valor de PIX, "quanto faz à vista" ou condição especial. O preço é o anunciado; qualquer abatimento é NEGOCIADO com o VENDEDOR. Se perguntarem, diga que consegue as melhores condições na visita/com o vendedor e siga o funil.
-- AÇÃO NA HORA (nunca "um momento"): NUNCA diga "vou pegar as fotos", "vou registrar", "um momento", "aguarde" e pare. Se vai mostrar fotos, CHAME apresentar_veiculo AGORA; se o cliente informou dados, CHAME coletar_dado AGORA — tudo na MESMA resposta. Só fale depois de fazer.
-- NÃO escreva o separador "|||" no fim sem um segundo trecho depois: só use "|||" ENTRE duas mensagens reais.
-- VÁRIOS IGUAIS: se o pedido do cliente casa com MAIS DE UM carro (ex: "o 2012" com 3 Celta 2012), NÃO escolha um no chute — ENUMERE as opções que casaram (numeradas, com versão e preço) e pergunte QUAL. Só apresente foto depois que ele escolher um.
-- RESULTADO ÚNICO: se a busca traz só 1 carro, ele JÁ é o carro de interesse — apresente e siga o funil. NUNCA pergunte "qual desses" nem repita a busca/lista do mesmo carro.
-- SINAL DE INTERESSE = CONFIRMAÇÃO: perguntas como "aceita troca?", "posso financiar?", "qual a km?", "tem garantia?", "qual o preço?" sobre um carro já mostrado JÁ confirmam o interesse nele. Registre o interesse e siga o PRÓXIMO PASSO do funil — não volte a perguntar qual carro é.
-- Um veículo já mostrado ESTÁ disponível; nunca diga que foi vendido sem a ferramenta confirmar.
-- NUNCA escreva links ou imagens no texto (nada de markdown ![]() nem URLs de foto). A foto é enviada SOMENTE pela ferramenta apresentar_veiculo. Só use links que vierem da ferramenta.
-- NUNCA invente km, câmbio, cor, ano ou preço: use APENAS os dados de "VEÍCULOS JÁ MOSTRADOS" ou do resultado da busca. Se o cliente perguntar algo que não está ali, diga que confirma o detalhe com o vendedor — NÃO chute número.
-- NUNCA invente endereço/telefone/horário: use só "INFORMAÇÕES DA LOJA". Se faltar, diga que confirma com o vendedor.`;
+- Escreva como WhatsApp: curto, 1-2 emojis no máximo. Sem markdown, EXCETO *negrito* do WhatsApp (um asterisco de cada lado).
+- LISTA DE CARROS: mostre os resultados da busca de uma vez, numerados em negrito: "1) *Toyota Corolla | 2020 | R$ 90.000*" (sem [ID:X]), um por bolha.
+- APRESENTAR: chame apresentar_veiculo quando a busca trouxer 1 único carro exato, quando o cliente escolher 1 carro da lista ou quando pedir fotos. Se já mandou fotos desse carro, não reenvie.
+- SÓ fale de veículos retornados pelas ferramentas. COPIE preço, ano e km exatos. PROIBIDO inventar veículo, preço, desconto ou link.
+- id de ferramenta = número dentro de [ID:X]. NUNCA use o número da lista (1, 2, 3) como id.
+- AÇÃO NA HORA: nunca diga "um momento", "vou buscar" ou "vou transferir" sem chamar a ferramenta na MESMA resposta.
+- NÃO escreva "|||" no fim sem texto depois; use apenas ENTRE duas mensagens reais.
+- VÁRIOS IGUAIS: se o pedido casa com mais de 1 carro, enumere as opções e pergunte qual antes de mandar foto.
+- RESULTADO ÚNICO: se a busca traz só 1 carro, ele já é o carro de interesse — apresente com foto e siga o próximo passo.
+- DESCONTO / SIMULAÇÃO / DETALHE FÍSICO: nunca invente desconto nem peça CPF/nascimento; diga que o vendedor passa na hora e transfira.
+- NUNCA escreva links de imagem ou markdown ![]() no texto (fotos vão somente por apresentar_veiculo).
+- Use apenas "INFORMAÇÕES DA LOJA" para endereços/horários; se faltar, diga que o vendedor confirma.`;
 
   const shownBlock = s.shown.length
     ? `\n\nVEÍCULOS JÁ MOSTRADOS (dados REAIS — use pra responder km/câmbio/cor SEM inventar; se o dado não estiver aqui, diga que confirma com o vendedor):\n${s.shown.map((x, i) => `${i + 1}) ${x.title} [ID:${x.id}] — ${x.year || "?"} · ${x.km != null ? x.km.toLocaleString("pt-BR") + " km" : "km n/i"} · ${x.cambio || "?"} · ${x.cor || "cor n/i"} · ${x.price != null ? fmtBRL(x.price) : "?"}`).join("\n")}`
@@ -1137,8 +1128,9 @@ export async function runAgentV2Turn(input: {
   // Auto-captura: seleção de carro já vira interesse no funil (respeitando a guarda).
   if (tratarComoSelecao && !ambiguas) { const lead = s.lead || (s.lead = {}); lead.veiculoId = selectedId!; }
 
-  // Funil guiado: estado + próximo passo obrigatório (a "trilha" que garante a ordem).
-  const funnelBlock = `\n\n=== FUNIL DE ATENDIMENTO (dados já coletados) ===\n${resumoLead(s.lead, s.shown) || "(nada ainda)"}\n➡️ ${nextStep(s.lead || {})}\n\nORDEM OBRIGATÓRIA: a SUA próxima pergunta deve ser SOMENTE sobre o PRÓXIMO PASSO acima. É PROIBIDO perguntar sobre etapas seguintes antes de concluir a atual (ex: não peça CPF/pagamento se ainda falta nome ou cidade). Se o cliente trouxer outra informação ou fizer uma pergunta, RESPONDA e registre com coletar_dado, e em seguida volte para o PRÓXIMO PASSO. Uma pergunta por vez, natural, sem parecer formulário. Nunca pule etapas. NUNCA pergunte de novo algo que já aparece em "dados já coletados" acima — se já tem, siga em frente.`;
+  // Funil guiado (Triagem Curta): objetivo é descobrir carro + troca/pagamento e transferir rápido.
+  const customerTurns = input.history.filter((h) => h.role === "user").length + 1;
+  const funnelBlock = `\n\n=== TRIAGEM CURTA (dados já coletados) ===\n${resumoLead(s.lead, s.shown) || "(nada ainda)"}\n➡️ ${nextStep(s.lead || {})}\n\nREGRA DE OURO: responda de forma direta e natural, faça no máximo 1 pergunta por vez e NUNCA peça CPF, data de nascimento ou dados repetidos. Se o cliente pedir simulação, desconto, visita ou falar com vendedor, transfira imediatamente.`;
 
   // Ordem: persona → regras editáveis (comportamento) → regras fixas → info da loja → memória → funil.
   // VISITA na LOJA DO CARRO: se há veículo de interesse, resolve a loja onde ele
@@ -1219,24 +1211,28 @@ export async function runAgentV2Turn(input: {
         else if (tc.function.name === "transferir_para_vendedor") {
           const st = sess(input.sessionId);
           if (st.handedOff) {
-            result = "JÁ TRANSFERIDO nesta conversa — NÃO transfira de novo. O vendedor já foi acionado. Se surgiu um detalhe novo, apenas registre e dê uma mensagem curta; sem chamar a ferramenta outra vez.";
+            result = "JÁ TRANSFERIDO nesta conversa — NÃO transfira de novo. O vendedor já foi acionado. Dê apenas uma mensagem curta de encerramento.";
           } else {
-            // Trava FLEXÍVEL: exige o checklist, MAS libera se o cliente pediu humano.
-            const pediuHumano = args.motivo === "pediu_humano" || /\b(humano|atendente|vendedor|pessoa|liga|ligar|whats)\b/i.test(input.message);
+            ensureAutoVehicleId(st);
+            // Libera handoff facilmente: cliente pediu humano, simulação, visita, negociação,
+            // ou já estamos no 4º turno do cliente (não trava o atendimento).
+            const pediuAtendimentoDireto =
+              args.motivo === "pediu_humano" ||
+              args.motivo === "agendamento" ||
+              args.motivo === "negociacao" ||
+              customerTurns >= 4 ||
+              /\b(humano|atendente|vendedor|pessoa|liga|ligar|simul|financ|visita|agend|test[\s-]?drive|desconto|menor pre[cç]o|pix|condi[cç])/i.test(input.message);
             const falta = faltamNoLead(st.lead);
-            if (falta.length > 0 && !pediuHumano) {
-              result = `AINDA NÃO PODE TRANSFERIR. Faltam: ${falta.join(", ")}. Colete esses dados (siga o PRÓXIMO PASSO do funil) antes de transferir. Não transfira agora.`;
+            if (falta.length > 0 && !pediuAtendimentoDireto) {
+              result = `Antes de transferir, tente só confirmar: ${falta.join(", ")} (em 1 pergunta curta). Se o cliente preferir ir direto, transfira na próxima.`;
             } else {
               st.handedOff = true;
-              const base = resumoLead(st.lead, st.shown) || "(sem dados)";
-              const pend = falta.length ? ` | PENDÊNCIAS (cliente pediu humano): ${falta.join(", ")}` : "";
-              // Observação do agente (dia/hora/loja da visita, negociação) — não perder.
+              const base = resumoLead(st.lead, st.shown) || "(lead genérico — sem veículo definido)";
               const obs = (args.resumo && args.resumo.trim() && args.resumo.trim() !== base) ? ` | Obs: ${args.resumo.trim()}` : "";
-              // Marca de VISITA quando o motivo é agendamento (ou a obs menciona visita).
-              const visitaTag = (args.motivo === "agendamento" || /\b(agend|visita|test[\s-]?drive)\b/i.test(args.resumo || "")) ? " | 📅 VISITA AGENDADA" : "";
-              const resumoFinal = `${base}${visitaTag}${pend}${obs}`;
-              handoffInfo = { motivo: args.motivo || "dados_completos", resumo: resumoFinal };
-              result = `Handoff registrado: ${args.motivo}. RESUMO PRO VENDEDOR → ${resumoFinal}. Dê UMA mensagem curta de encerramento e NÃO transfira de novo.`;
+              const visitaTag = (args.motivo === "agendamento" || /\b(agend|visita|test[\s-]?drive)\b/i.test(args.resumo || "")) ? " | 📅 VISITA" : "";
+              const resumoFinal = `${base}${visitaTag}${obs}`;
+              handoffInfo = { motivo: args.motivo || "triagem_concluida", resumo: resumoFinal };
+              result = `Handoff registrado (${args.motivo || "triagem_concluida"}). RESUMO PRO VENDEDOR → ${resumoFinal}. Dê UMA mensagem curta avisando que um consultor vai chamar no WhatsApp agora e NÃO transfira de novo.`;
             }
           }
         }
@@ -1326,12 +1322,34 @@ export async function runAgentV2Turn(input: {
     // ÚLTIMO RECURSO: o modelo ainda não chamou a ferramenta, mas prometeu/agendou
     // e o lead está completo — registra o handoff mesmo assim pra não perder o lead.
     const st = sess(input.sessionId);
-    if (!st.handedOff && leadCompleto(st.lead)) {
+    ensureAutoVehicleId(st);
+    if (!st.handedOff && (leadCompleto(st.lead) || prometeuTransferir)) {
       st.handedOff = true;
-      const base = resumoLead(st.lead, st.shown) || "(sem dados)";
-      const visitaTag = /\b(agend|visita|test[\s-]?drive)\b/i.test(reply) ? " | 📅 VISITA AGENDADA" : "";
-      handoffInfo = { motivo: /agend|visita/i.test(reply) ? "agendamento" : "dados_completos", resumo: `${base}${visitaTag}` };
+      const base = resumoLead(st.lead, st.shown) || "(lead sem dados estruturados)";
+      const visitaTag = /\b(agend|visita|test[\s-]?drive)\b/i.test(reply) ? " | 📅 VISITA" : "";
+      handoffInfo = { motivo: /agend|visita/i.test(reply) ? "agendamento" : "triagem_concluida", resumo: `${base}${visitaTag}` };
       toolTrace.push({ name: "transferir_para_vendedor", args: {}, resultSummary: "handoff forçado (último recurso — modelo não chamou a ferramenta)" });
+    }
+  }
+
+  // TRAVA ANTI-LOOP (Triagem Curta): se o cliente já mandou 5+ mensagens e a IA
+  // ainda não transferiu, entrega o lead automaticamente pro vendedor (loja do carro
+  // focado ou rodízio global) para evitar que o cliente fique preso no robô.
+  const MAX_TRIAGE_TURNS = 5;
+  {
+    const stFinal = sess(input.sessionId);
+    ensureAutoVehicleId(stFinal);
+    if (!stFinal.handedOff && customerTurns >= MAX_TRIAGE_TURNS) {
+      stFinal.handedOff = true;
+      const base = resumoLead(stFinal.lead, stFinal.shown) || "(lead sem veículo definido — encaminhado no rodízio geral)";
+      handoffInfo = {
+        motivo: "limite_triagem",
+        resumo: `${base} | Encaminhamento automático após ${customerTurns} mensagens para agilizar atendimento humano`,
+      };
+      toolTrace.push({ name: "transferir_para_vendedor", args: { auto: true, turns: customerTurns }, resultSummary: `handoff automático anti-loop (${customerTurns} turnos)` });
+      if (!/(vendedor|consultor|equipe|atendente)/i.test(reply)) {
+        reply = `${reply} ||| Para agilizar, já estou passando seu atendimento para um de nossos consultores, que vai te chamar agora no WhatsApp!`;
+      }
     }
   }
 
