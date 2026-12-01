@@ -534,8 +534,15 @@ export const conversationRouter = router({
         conv = inserted[0];
       }
 
-      // Cadastra o contato na agenda se não existir (com a instância que criou)
+      // Cadastra o contato na agenda se não existir (com a chave canônica da instância que criou)
       try {
+        const canonicalInstance = isMatriz
+          ? null
+          : isOfficial
+            ? `official:${officialPhoneId}`
+            : isZernio
+              ? `zernio:${zAccountId}`
+              : input.instance;
         const existingContact = await getContactByPhone(phone);
         if (!existingContact) {
           await createContact({
@@ -543,9 +550,11 @@ export const conversationRouter = router({
             phone,
             conversationId: conv.id,
             source: "manual",
-            createdByInstance: isMatriz ? null : isOfficial ? officialPhoneId : input.instance,
+            createdByInstance: canonicalInstance,
             isActive: true,
           } as any);
+        } else if (!existingContact.createdByInstance && canonicalInstance) {
+          await updateContact(existingContact.id, { createdByInstance: canonicalInstance });
         }
       } catch { /* não-crítico */ }
 

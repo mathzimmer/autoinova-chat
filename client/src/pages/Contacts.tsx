@@ -25,6 +25,15 @@ import { formatDistanceToNow } from "date-fns";
 import { ptBR } from "date-fns/locale";
 
 // ─── Types ──────────────────────────────────────────────────────
+interface TalkedInstance {
+  key: string;
+  label: string;
+  channelType: string;
+  conversationId: number;
+  firstAt: number;
+  lastMessageAt: number | null;
+}
+
 interface Contact {
   id: number;
   name: string;
@@ -41,11 +50,17 @@ interface Contact {
   purchasedVehicle?: string | null;
   purchasedAt?: string | Date | null;
   lastDealValue?: number | null;
+  originInstance?: { key: string; label: string; channelType: string } | null;
+  originInstanceLabel?: string | null;
+  talkedInstances?: TalkedInstance[];
+  acquisitionOrigin?: string | null;
+  adTitle?: string | null;
   lastConversation?: {
     conversationId: number;
     lastMessageAt: number | null;
     preview: string | null;
     status: string;
+    instanceLabel?: string | null;
   } | null;
   isActive: boolean;
   createdAt: string | Date;
@@ -123,7 +138,13 @@ export default function ContactsPage() {
     onError: (e) => toast.error(e.message),
   });
   const backfillMutation = trpc.contact.backfillInstances.useMutation({
-    onSuccess: (r) => { toast.success(`${r.matched} contatos vinculados a uma instância, ${r.matriz} são da matriz.`); },
+    onSuccess: (r: any) => {
+      const parts = [`${r.matched} vinculados`];
+      if (r.normalized > 0) parts.push(`${r.normalized} IDs convertidos p/ nome salvo`);
+      if (r.matriz > 0) parts.push(`${r.matriz} sem instância específica`);
+      toast.success(`Origens atualizadas: ${parts.join(", ")}.`);
+      contactsQuery.refetch();
+    },
     onError: (e) => toast.error(e.message),
   });
   const [formPurchasedVehicle, setFormPurchasedVehicle] = useState("");
@@ -150,9 +171,10 @@ export default function ContactsPage() {
     setShowCampaignDialog(true);
   };
 
-  // ── Iniciar conversa direto do contato ──
+  // ── Iniciar conversa direto do contato (usa TODAS as instâncias salvas: Oficiais, Evolution, Zernio, Matriz) ──
   const [, setLocation] = useLocation();
-  const { data: instancesForStart } = trpc.evolution.listInstances.useQuery();
+  const { data: allInstances } = trpc.contact.instances.useQuery();
+  const activeStartInstances = (allInstances || []).filter((i: any) => i.isActive);
   const [startContact, setStartContact] = useState<Contact | null>(null); // abre o dialog de instância
   const [checkingConv, setCheckingConv] = useState(false);
 
@@ -163,13 +185,12 @@ export default function ContactsPage() {
   const findByPhoneUtil = trpc.useUtils().conversation.findByPhone;
 
   const handleStartConversation = (contact: Contact) => {
-    // Só matriz/oficial + instâncias conectadas viram opção
-    const connected = (instancesForStart || []).filter((i: any) => i.status === "connected");
-    if (connected.length === 0) {
-      // Sem instâncias: vai direto pela matriz
+    if (activeStartInstances.length === 1) {
+      startFor(contact, activeStartInstances[0].key);
+    } else if (activeStartInstances.length === 0) {
       startFor(contact, "matriz");
     } else {
-      setStartContact(contact); // abre o seletor de instância
+      setStartContact(contact);
     }
   };
 
@@ -565,17 +586,19 @@ export default function ContactsPage() {
                 ))}
               </SelectContent>
             </Select>
-            {(instancesForStart || []).length > 0 && (
+            {(allInstances || []).length > 0 && (
               <Select value={selectedInstance || "all"} onValueChange={v => { setSelectedInstance(v === "all" ? "" : v); setPage(0); }}>
-                <SelectTrigger className="w-[170px]">
-                  <SelectValue placeholder="Origem (número)" />
+                <SelectTrigger className="w-[190px]">
+                  <SelectValue placeholder="Instância" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="all">Todas as origens</SelectItem>
-                  <SelectItem value="matriz">Matriz (oficial)</SelectItem>
-                  {(instancesForStart || []).map((i: any) => (
-                    <SelectItem key={i.id} value={i.instanceName}>{i.displayName || i.instanceName}</SelectItem>
+                  <SelectItem value="all">Todas instâncias</SelectItem>
+                  {(allInstances || []).map((i: any) => (
+                    <SelectItem key={i.key} value={i.key}>
+                      {i.label} ({i.channelType})
+                    </SelectItem>
                   ))}
+                  <SelectItem value="instagram">Instagram</SelectItem>
                 </SelectContent>
               </Select>
             )}
@@ -675,7 +698,7 @@ export default function ContactsPage() {
                       onCheckedChange={toggleSelectAll}
                     />
                   </th>
-                  <th className="p-3 text-left font-medium">Nome</th>
+                  <th className="p-3 text-left font-medium">Nome / Instâncias</th>
                   <th className="p-3 text-left font-medium">Telefone</th>
                   <th className="p-3 text-left font-medium hidden md:table-cell">Email</th>
                   <th className="p-3 text-left font-medium hidden lg:table-cell">Tags</th>
@@ -686,12 +709,15 @@ export default function ContactsPage() {
               </thead>
               <tbody>
                 {contactsQuery.isLoading ? (
-                  <tr><td colSpan={7} className="p-8 text-center text-muted-foreground">Carregando...</td></tr>
+                  <tr><td colSpan={8} className="p-8 text-center text-muted-foreground">Carregando...</td></tr>
                 ) : contacts.length === 0 ? (
-                  <tr><td colSpan={7} className="p-8 text-center text-muted-foreground">
+                  <tr><td colSpan={8} className="p-8 text-center text-muted-foreground">
                     Nenhum contato encontrado. Crie um novo ou importe via Excel.
                   </td></tr>
-                ) : contacts.map(contact => (
+                ) : contacts.map(contact => {
+                  const talked = contact.talkedInstances || [];
+                  const originLabel = contact.originInstance?.label || contact.originInstanceLabel || SOURCE_LABELS[contact.source] || contact.source;
+                  return (
                   <tr key={contact.id} className="border-b hover:bg-muted/30 transition-colors">
                     <td className="p-3">
                       <Checkbox
@@ -701,24 +727,44 @@ export default function ContactsPage() {
                     </td>
                     <td className="p-3">
                       <div className="font-medium flex items-center gap-1.5 flex-wrap">
-                        {contact.name}
+                        <span>{contact.name}</span>
                         <Badge variant="outline" className={`text-[10px] px-1.5 ${contact.kind === "cliente" ? "border-green-500/50 text-green-600" : contact.kind === "lead" ? "border-sky-500/50 text-sky-600" : "border-violet-500/50 text-violet-600"}`}>
                           {contact.kind === "cliente" ? "⭐ Cliente" : contact.kind === "lead" ? "Lead" : `🏷 ${contact.kind}`}
                         </Badge>
-                        <Badge variant="outline" className="text-[10px] px-1.5 border-muted-foreground/30 text-muted-foreground">
-                          📱 {(contact as any).createdByInstance || "Matriz"}
-                        </Badge>
                       </div>
+                      {/* Trilha das instâncias que conversaram (sempre com o nome salvo, clicável) */}
+                      {talked.length > 0 && (
+                        <div className="flex items-center gap-1 flex-wrap mt-1">
+                          {talked.map((inst, idx) => (
+                            <span key={`${inst.key}-${idx}`} className="inline-flex items-center gap-1">
+                              {idx > 0 && <span className="text-[10px] text-muted-foreground">→</span>}
+                              <button
+                                type="button"
+                                onClick={() => setLocation(`/inbox?conv=${inst.conversationId}`)}
+                                title={`Abrir conversa em ${inst.label} (${inst.channelType})`}
+                                className={`inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded border transition-colors hover:brightness-95 ${
+                                  idx === 0
+                                    ? "border-blue-500/35 bg-blue-500/10 text-blue-700 dark:text-blue-300"
+                                    : "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                                }`}
+                              >
+                                📱 {inst.label}
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      )}
                       {contact.purchasedVehicle && (
-                        <div className="text-xs text-green-600 truncate max-w-[220px]">
+                        <div className="text-xs text-green-600 truncate max-w-[240px] mt-0.5">
                           🚗 {contact.purchasedVehicle}
                           {contact.lastDealValue ? ` — R$ ${Number(contact.lastDealValue).toLocaleString("pt-BR")}` : ""}
                         </div>
                       )}
                       {contact.lastConversation?.lastMessageAt && (
-                        <div className="text-xs text-muted-foreground truncate max-w-[220px]">
+                        <div className="text-xs text-muted-foreground truncate max-w-[260px] mt-0.5">
                           💬 {formatDistanceToNow(new Date(contact.lastConversation.lastMessageAt), { addSuffix: true, locale: ptBR })}
-                          {contact.lastConversation.preview ? ` · ${contact.lastConversation.preview.slice(0, 40)}` : ""}
+                          {contact.lastConversation.instanceLabel ? ` · ${contact.lastConversation.instanceLabel}` : ""}
+                          {contact.lastConversation.preview ? ` — ${contact.lastConversation.preview.slice(0, 38)}` : ""}
                         </div>
                       )}
                       {contact.cpf && (
@@ -752,39 +798,52 @@ export default function ContactsPage() {
                       </div>
                     </td>
                     <td className="p-3 hidden sm:table-cell">
-                      <Badge variant="outline" className="text-xs">
-                        {SOURCE_LABELS[contact.source] || contact.source}
-                      </Badge>
-                    </td>
-                    <td className="p-3">
-                      <div className="flex flex-col gap-1">
-                        {(() => {
-                          const activeCampaigns = campaignsQuery.data?.campaigns?.filter((c: any) => 
-                            (c.contactIds || []).includes(contact.id) && (c.status === 'running' || c.status === 'scheduled')
-                          ) || [];
-                          
-                          if (activeCampaigns.length === 0) {
-                            return <span className="text-xs text-muted-foreground">-</span>;
-                          }
-                          
-                          return activeCampaigns.map((campaign: any) => (
-                            <Badge key={campaign.id} variant="default" className="text-xs bg-blue-600 hover:bg-blue-700">
-                              {campaign.name}
-                            </Badge>
-                          ));
-                        })()}
+                      <div className="flex flex-col gap-1 items-start">
+                        <Badge variant="outline" className="text-[11px] font-medium">
+                          {originLabel}
+                        </Badge>
+                        {contact.acquisitionOrigin && (
+                          <Badge
+                            variant="outline"
+                            title={contact.adTitle || contact.acquisitionOrigin}
+                            className="text-[10px] border-violet-500/35 bg-violet-500/10 text-violet-700 dark:text-violet-300"
+                          >
+                            📣 {contact.acquisitionOrigin}
+                          </Badge>
+                        )}
+                        {!contact.acquisitionOrigin && contact.source !== "whatsapp" && contact.originInstance?.key !== contact.source && (
+                          <span className="text-[10px] text-muted-foreground">
+                            via {SOURCE_LABELS[contact.source] || contact.source}
+                          </span>
+                        )}
                       </div>
                     </td>
                     <td className="p-3 hidden md:table-cell">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="h-7 px-2 text-xs"
-                        onClick={() => openCampaignDialog(contact)}
-                      >
-                        <MessageSquare className="h-3 w-3 mr-1" />
-                        Gerenciar
-                      </Button>
+                      <div className="flex flex-col gap-1 items-start">
+                        {(() => {
+                          const activeCampaigns = campaignsQuery.data?.campaigns?.filter((c: any) =>
+                            (c.contactIds || []).includes(contact.id) && (c.status === "running" || c.status === "scheduled")
+                          ) || [];
+                          return (
+                            <>
+                              {activeCampaigns.map((campaign: any) => (
+                                <Badge key={campaign.id} variant="default" className="text-[10px] bg-blue-600 hover:bg-blue-700">
+                                  {campaign.name}
+                                </Badge>
+                              ))}
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="h-6 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+                                onClick={() => openCampaignDialog(contact)}
+                              >
+                                <MessageSquare className="h-3 w-3 mr-1" />
+                                Gerenciar
+                              </Button>
+                            </>
+                          );
+                        })()}
+                      </div>
                     </td>
                     <td className="p-3 text-right">
                       <div className="flex items-center justify-end gap-1">
@@ -825,7 +884,8 @@ export default function ContactsPage() {
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -886,21 +946,18 @@ export default function ContactsPage() {
             <DialogDescription>Por qual número você quer falar? Se já houver conversa, ela abre direto.</DialogDescription>
           </DialogHeader>
           <div className="space-y-2 py-1">
-            <Button
-              variant="outline" className="w-full justify-start"
-              disabled={checkingConv || startConvMutation.isPending}
-              onClick={() => startContact && startFor(startContact, "matriz")}
-            >
-              <MessageSquare className="h-4 w-4 mr-2 text-blue-500" /> Matriz (WhatsApp oficial)
-            </Button>
-            {(instancesForStart || []).filter((i: any) => i.status === "connected").map((inst: any) => (
+            {activeStartInstances.map((inst: any) => (
               <Button
-                key={inst.id}
-                variant="outline" className="w-full justify-start"
+                key={inst.key}
+                variant="outline" className="w-full justify-between"
                 disabled={checkingConv || startConvMutation.isPending}
-                onClick={() => startContact && startFor(startContact, inst.instanceName)}
+                onClick={() => startContact && startFor(startContact, inst.key)}
               >
-                <MessageSquare className="h-4 w-4 mr-2 text-emerald-500" /> {inst.displayName || inst.instanceName}
+                <span className="flex items-center gap-2">
+                  <MessageSquare className="h-4 w-4 text-emerald-500" />
+                  <span>{inst.label}</span>
+                </span>
+                <span className="text-[11px] text-muted-foreground">{inst.channelType}</span>
               </Button>
             ))}
           </div>

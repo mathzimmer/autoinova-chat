@@ -9,8 +9,23 @@ import {
 } from "../db";
 import { normalizePhone, phoneVariations } from "../phoneNormalize";
 import { sendWhatsAppTemplate } from "../whatsappTemplates";
+import {
+  loadInstanceCatalog,
+  canonicalInstanceKey,
+  resolveConversationInstance,
+  resolveStoredInstanceKey,
+  listAllInstanceOptions,
+} from "../instanceNames";
 
 export const contactsRouter = router({
+  /** Lista todas as instâncias cadastradas com seus nomes salvos (para filtros e iniciar conversa) */
+  instances: protectedProcedure.query(async () => {
+    const db = await getDb();
+    if (!db) return [];
+    const catalog = await loadInstanceCatalog(db);
+    return listAllInstanceOptions(catalog);
+  }),
+
   /** Busca leve para o picker de nova conversa — nome OU número, case-insensitive */
   search: protectedProcedure
     .input(z.object({ q: z.string().min(1).max(100) }))
@@ -49,38 +64,159 @@ export const contactsRouter = router({
       const rows = (result as any).contacts || [];
       if (rows.length === 0) return result;
 
-      // Enriquece com a última conversa (por conversationId ou telefone)
+      // Enriquece cada contato com:
+      // 1) originInstance (por onde entrou — sempre com nome salvo da instância)
+      // 2) talkedInstances (TODAS as instâncias que conversaram em ordem cronológica, com nomes salvos)
+      // 3) acquisitionOrigin (Meta Ads, Lead Ads, UTM, se houver no lead)
+      // 4) lastConversation (última conversa em qualquer canal, com nome salvo da instância)
       try {
         const db = await getDb();
         if (db) {
-          const { conversations: convTable } = await import("../../drizzle/schema");
-          const { inArray, ne: neOp, and: andOp } = await import("drizzle-orm");
-          const phones = Array.from(new Set(rows.map((c: any) => c.phone).filter(Boolean)));
-          const convs = phones.length > 0
-            ? await db.select({
-                id: convTable.id, phone: convTable.phone,
-                lastMessageAt: convTable.lastMessageAt,
-                lastMessagePreview: convTable.lastMessagePreview,
-                status: convTable.status,
-              }).from(convTable)
-              .where(andOp(inArray(convTable.phone, phones as string[]), neOp(convTable.channel, "evolution" as any)))
-            : [];
-          const byPhone = new Map<string, any>();
-          for (const cv of convs) {
-            const prev = byPhone.get(cv.phone);
-            if (!prev || (cv.lastMessageAt || 0) > (prev.lastMessageAt || 0)) byPhone.set(cv.phone, cv);
-          }
+          const { conversations: convTable, leads: leadsTable } = await import("../../drizzle/schema");
+          const { inArray, asc } = await import("drizzle-orm");
+          const catalog = await loadInstanceCatalog(db);
+
+          const expandedPhones = new Set<string>();
+          const contactNormKey = new Map<number, string>();
           for (const c of rows) {
-            const cv = byPhone.get(c.phone);
-            c.lastConversation = cv ? {
-              conversationId: cv.id,
-              lastMessageAt: cv.lastMessageAt,
-              preview: cv.lastMessagePreview,
-              status: cv.status,
+            if (!c.phone) continue;
+            const norm = normalizePhone(c.phone) || String(c.phone).replace(/\D/g, "");
+            contactNormKey.set(c.id, norm);
+            expandedPhones.add(c.phone);
+            for (const v of phoneVariations(c.phone)) expandedPhones.add(v);
+          }
+
+          const phoneArr = Array.from(expandedPhones);
+          const [convs, leadRows] = await Promise.all([
+            phoneArr.length > 0
+              ? db.select({
+                  id: convTable.id,
+                  phone: convTable.phone,
+                  channel: convTable.channel,
+                  instanceName: convTable.instanceName,
+                  lastMessageAt: convTable.lastMessageAt,
+                  lastMessagePreview: convTable.lastMessagePreview,
+                  status: convTable.status,
+                  createdAt: convTable.createdAt,
+                }).from(convTable)
+                  .where(inArray(convTable.phone, phoneArr))
+                  .orderBy(asc(convTable.createdAt))
+              : Promise.resolve([]),
+            phoneArr.length > 0
+              ? db.select({
+                  id: leadsTable.id,
+                  phone: leadsTable.phone,
+                  ctwaId: leadsTable.ctwaId,
+                  metaLeadId: leadsTable.metaLeadId,
+                  gclid: leadsTable.gclid,
+                  utmSource: leadsTable.utmSource,
+                  utmCampaign: leadsTable.utmCampaign,
+                }).from(leadsTable)
+                  .where(inArray(leadsTable.phone, phoneArr))
+              : Promise.resolve([]),
+          ]);
+
+          const convsByNorm = new Map<string, any[]>();
+          for (const cv of convs) {
+            const norm = normalizePhone(cv.phone) || String(cv.phone || "").replace(/\D/g, "");
+            if (!norm) continue;
+            const arr = convsByNorm.get(norm) || [];
+            arr.push(cv);
+            convsByNorm.set(norm, arr);
+          }
+
+          const leadByNorm = new Map<string, any>();
+          for (const ld of leadRows) {
+            const norm = normalizePhone(ld.phone) || String(ld.phone || "").replace(/\D/g, "");
+            if (!norm) continue;
+            const prev = leadByNorm.get(norm);
+            // Prefere o lead que tem atribuição de anúncio
+            const score = (x: any) => (x?.ctwaId ? 3 : x?.metaLeadId ? 2 : x?.utmSource ? 1 : 0);
+            if (!prev || score(ld) > score(prev)) leadByNorm.set(norm, ld);
+          }
+
+          for (const c of rows) {
+            const norm = contactNormKey.get(c.id) || "";
+            const cConvs = convsByNorm.get(norm) || [];
+
+            // Monta lista deduplicada (em ordem cronológica) de todas as instâncias que conversaram
+            const talkedMap = new Map<string, {
+              key: string;
+              label: string;
+              channelType: string;
+              conversationId: number;
+              firstAt: number;
+              lastMessageAt: number | null;
+            }>();
+            let latestConv: any = null;
+
+            for (const cv of cConvs) {
+              const resolved = resolveConversationInstance(catalog, cv.channel, cv.instanceName);
+              const firstAt = cv.createdAt ? new Date(cv.createdAt).getTime() : 0;
+              const lastMsg = cv.lastMessageAt ? Number(cv.lastMessageAt) : null;
+              const existing = talkedMap.get(resolved.key);
+              if (!existing) {
+                talkedMap.set(resolved.key, {
+                  key: resolved.key,
+                  label: resolved.label,
+                  channelType: resolved.channelType,
+                  conversationId: cv.id,
+                  firstAt,
+                  lastMessageAt: lastMsg,
+                });
+              } else if ((lastMsg || 0) >= (existing.lastMessageAt || 0)) {
+                existing.conversationId = cv.id;
+                existing.lastMessageAt = lastMsg;
+              }
+              if (!latestConv || (lastMsg || 0) > (Number(latestConv.lastMessageAt || 0))) {
+                latestConv = { ...cv, _resolved: resolved };
+              }
+            }
+
+            const talkedInstances = Array.from(talkedMap.values());
+            const storedResolved = resolveStoredInstanceKey(catalog, c.createdByInstance, c.source);
+
+            // Origem real: se foi Excel/Manual sem instância de entrada, mantém Planilha/Manual;
+            // se veio via WhatsApp/conversas, a 1ª conversa cronológica é por onde o contato entrou.
+            const originInstance =
+              (c.source === "excel" || c.source === "manual") && !c.createdByInstance
+                ? storedResolved
+                : talkedInstances[0]
+                  ? {
+                      key: talkedInstances[0].key,
+                      label: talkedInstances[0].label,
+                      channelType: talkedInstances[0].channelType,
+                    }
+                  : storedResolved;
+
+            const ld = leadByNorm.get(norm);
+            const acquisitionOrigin = ld?.ctwaId
+              ? "Meta Ads"
+              : ld?.metaLeadId
+                ? "Lead Ads"
+                : ld?.gclid
+                  ? "Google Ads"
+                  : ld?.utmSource
+                    ? String(ld.utmSource)
+                    : null;
+
+            c.originInstance = originInstance;
+            c.originInstanceLabel = originInstance?.label || "WhatsApp Matriz";
+            c.talkedInstances = talkedInstances;
+            c.acquisitionOrigin = acquisitionOrigin;
+            c.adTitle = ld?.utmCampaign || null;
+            c.lastConversation = latestConv ? {
+              conversationId: latestConv.id,
+              lastMessageAt: latestConv.lastMessageAt,
+              preview: latestConv.lastMessagePreview,
+              status: latestConv.status,
+              instanceLabel: latestConv._resolved?.label || null,
             } : null;
           }
         }
-      } catch { /* enriquecimento é opcional */ }
+      } catch (err) {
+        console.error("[Contacts.list] erro no enriquecimento:", err);
+      }
       return result;
     }),
 
@@ -119,22 +255,40 @@ export const contactsRouter = router({
       phone: z.string().min(1),
       email: z.string().optional(),
       notes: z.string().optional(),
+      conversationId: z.number().optional(),
+      createdByInstance: z.string().max(100).nullable().optional(),
     }))
     .mutation(async ({ input }) => {
       const cleanPhone = input.phone.replace(/\D/g, "");
+      let resolvedInstanceKey: string | null | undefined = input.createdByInstance;
+      if (resolvedInstanceKey === undefined && input.conversationId) {
+        try {
+          const db = await getDb();
+          if (db) {
+            const { conversations: convTable } = await import("../../drizzle/schema");
+            const conv = (await db.select({ channel: convTable.channel, instanceName: convTable.instanceName })
+              .from(convTable).where(eq(convTable.id, input.conversationId)).limit(1))[0];
+            if (conv) resolvedInstanceKey = canonicalInstanceKey(conv.channel, conv.instanceName);
+          }
+        } catch { /* não-crítico */ }
+      }
+
       const existing = await getContactByPhone(cleanPhone);
       if (existing) {
-        // Update name if it's better
-        if (input.name && input.name !== existing.name) {
-          await updateContact(existing.id, { name: input.name });
-        }
-        return { ...existing, updated: true };
+        const patch: Record<string, any> = {};
+        if (input.name && input.name !== existing.name) patch.name = input.name;
+        if (!existing.createdByInstance && resolvedInstanceKey) patch.createdByInstance = resolvedInstanceKey;
+        if (!existing.conversationId && input.conversationId) patch.conversationId = input.conversationId;
+        if (Object.keys(patch).length > 0) await updateContact(existing.id, patch);
+        return { ...existing, ...patch, updated: true };
       }
       const contact = await createContact({
         name: input.name,
         phone: cleanPhone,
         email: input.email,
         notes: input.notes,
+        conversationId: input.conversationId,
+        createdByInstance: resolvedInstanceKey ?? undefined,
         source: "whatsapp" as const,
       });
       return { ...contact, updated: false };
@@ -201,35 +355,71 @@ export const contactsRouter = router({
   }),
 
   /**
-   * Backfill: preenche a origem (instância) de contatos antigos que foram
-   * salvos antes do campo existir, cruzando telefone → conversa Evolution.
+   * Backfill: preenche e normaliza a origem (1ª instância cronológica) de contatos
+   * cruzando telefone → TODAS as conversas (Oficial, Evolution, Zernio, Instagram, Matriz)
+   * e convertendo IDs legados nus (phoneNumberId) para o formato canônico `official:<id>`.
    */
   backfillInstances: adminProcedure.mutation(async () => {
     const db = await getDb();
     if (!db) throw new Error("Database not available");
     const { contacts: contactsTable, conversations: convTable } = await import("../../drizzle/schema");
-    const { eq, and, isNull, inArray } = await import("drizzle-orm");
+    const { eq, asc } = await import("drizzle-orm");
+    const catalog = await loadInstanceCatalog(db);
 
-    // Contatos sem origem definida
-    const orphans = await db.select().from(contactsTable).where(isNull(contactsTable.createdByInstance));
-    let matched = 0;
+    const [allContacts, allConvs] = await Promise.all([
+      db.select().from(contactsTable).where(eq(contactsTable.isActive, true)),
+      db.select({
+        id: convTable.id,
+        phone: convTable.phone,
+        channel: convTable.channel,
+        instanceName: convTable.instanceName,
+        createdAt: convTable.createdAt,
+      }).from(convTable).orderBy(asc(convTable.createdAt)),
+    ]);
 
-    for (const c of orphans) {
-      // Procura conversa Evolution com esse telefone (variações de 9º dígito)
-      const variations = Array.from(new Set([c.phone, ...phoneVariations(c.phone)]));
-      const evoConv = (await db.select({ instanceName: convTable.instanceName }).from(convTable)
-        .where(and(
-          eq(convTable.channel, "evolution" as any),
-          inArray(convTable.phone, variations),
-        )).limit(1))[0];
-
-      if (evoConv?.instanceName) {
-        await db.update(contactsTable).set({ createdByInstance: evoConv.instanceName }).where(eq(contactsTable.id, c.id));
-        matched++;
-      }
-      // Contatos que só têm conversa na matriz ficam NULL de propósito (origem = matriz)
+    // Primeira conversa cronológica por telefone normalizado
+    const firstConvByNorm = new Map<string, { channel: string | null; instanceName: string | null; id: number }>();
+    for (const cv of allConvs) {
+      const norm = normalizePhone(cv.phone) || String(cv.phone || "").replace(/\D/g, "");
+      if (!norm || firstConvByNorm.has(norm)) continue;
+      firstConvByNorm.set(norm, { channel: cv.channel, instanceName: cv.instanceName, id: cv.id });
     }
-    return { total: orphans.length, matched, matriz: orphans.length - matched };
+
+    let matched = 0;
+    let normalized = 0;
+    let matriz = 0;
+
+    for (const c of allContacts) {
+      const norm = normalizePhone(c.phone) || String(c.phone || "").replace(/\D/g, "");
+      const firstConv = norm ? firstConvByNorm.get(norm) : undefined;
+
+      // Normaliza chave legada (phoneNumberId numérico nu -> official:<pnid>)
+      if (c.createdByInstance && !c.createdByInstance.startsWith("official:") && catalog.officialByPnid.has(c.createdByInstance)) {
+        await db.update(contactsTable)
+          .set({ createdByInstance: `official:${c.createdByInstance}` })
+          .where(eq(contactsTable.id, c.id));
+        normalized++;
+        continue;
+      }
+
+      if (!c.createdByInstance && firstConv) {
+        const key = canonicalInstanceKey(firstConv.channel, firstConv.instanceName);
+        if (key) {
+          await db.update(contactsTable)
+            .set({
+              createdByInstance: key,
+              ...(c.conversationId ? {} : { conversationId: firstConv.id }),
+            })
+            .where(eq(contactsTable.id, c.id));
+          matched++;
+        } else {
+          matriz++;
+        }
+      } else if (!c.createdByInstance) {
+        matriz++;
+      }
+    }
+    return { total: allContacts.length, matched, normalized, matriz };
   }),
 
   /** Tipos de contato customizados (além de lead/cliente) */
@@ -478,21 +668,24 @@ export const contactsRouter = router({
       return { merged };
     }),
 
-  // Sync contacts from existing conversations/leads
+  // Sync contacts from existing conversations/leads (em ordem cronológica para preservar a 1ª instância de origem)
   syncFromConversations: adminProcedure
     .mutation(async () => {
       const db = await getDb();
       if (!db) throw new Error("DB not available");
       const { conversations, leads } = await import("../../drizzle/schema");
+      const { asc } = await import("drizzle-orm");
 
-      // Get all conversations with phone numbers
+      // Ordena da mais antiga para a mais nova para que a 1ª instância vire a origem
       const allConversations = await db.select({
         id: conversations.id,
         phone: conversations.phone,
         contactName: conversations.contactName,
         contactPhoto: conversations.contactPhoto,
         channel: conversations.channel,
-      }).from(conversations);
+        instanceName: conversations.instanceName,
+        createdAt: conversations.createdAt,
+      }).from(conversations).orderBy(asc(conversations.createdAt));
 
       let created = 0;
       let skipped = 0;
@@ -500,14 +693,16 @@ export const contactsRouter = router({
 
       for (const conv of allConversations) {
         if (!conv.phone) { skipped++; continue; }
-        
+        const instanceKey = canonicalInstanceKey(conv.channel, conv.instanceName);
+
         try {
           const existing = await getContactByPhone(conv.phone);
           if (existing) {
             // Atualizar dados se necessário
             const updates: Record<string, any> = {};
             if (!existing.conversationId && conv.id) updates.conversationId = conv.id;
-            if (conv.contactName && existing.name === "Cliente") updates.name = conv.contactName;
+            if (!existing.createdByInstance && instanceKey) updates.createdByInstance = instanceKey;
+            if (conv.contactName && (existing.name === "Cliente" || existing.name === existing.phone)) updates.name = conv.contactName;
             if (Object.keys(updates).length > 0) {
               await updateContact(existing.id, updates);
               updated++;
@@ -532,7 +727,8 @@ export const contactsRouter = router({
               notes: leadData?.notes || undefined,
               conversationId: conv.id,
               leadId: leadData?.id || undefined,
-              source: (conv.channel || "whatsapp") as any,
+              createdByInstance: instanceKey ?? undefined,
+              source: "whatsapp" as any,
               isActive: true,
             });
             created++;

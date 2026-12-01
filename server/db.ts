@@ -359,9 +359,16 @@ export async function mirrorEvolutionMessage(params: {
         createdByInstance: params.instanceName,
         isActive: true,
       } as any);
-    } else if (realName && (!existing.name || existing.name === existing.phone || existing.name === "Cliente")) {
-      // Cliente respondeu com pushName melhor → atualiza a agenda
-      await updateContact(existing.id, { name: realName });
+    } else {
+      const patch: Record<string, any> = {};
+      if (realName && (!existing.name || existing.name === existing.phone || existing.name === "Cliente")) {
+        patch.name = realName;
+      }
+      if (!existing.createdByInstance && params.instanceName) {
+        patch.createdByInstance = params.instanceName;
+      }
+      if (!existing.conversationId) patch.conversationId = conv.id;
+      if (Object.keys(patch).length > 0) await updateContact(existing.id, patch);
     }
   } catch (err) {
     console.error("[Evolution] sync contato falhou:", err);
@@ -443,9 +450,10 @@ export async function mirrorWNMessage(params: {
     }).where(eq(conversations.id, conv.id));
   }
 
-  // Sincroniza contatos
+  // Sincroniza contatos (salva chave canônica "official:<phoneNumberId>" para sempre resolver o nome salvo)
   try {
     const realName = (isInbound && bestName && bestName !== bestPhone) ? bestName : null;
+    const canonicalKey = `official:${params.phoneNumberId}`;
     const { getContactByPhone, createContact, updateContact } = await import("./db");
     const existing = await getContactByPhone(bestPhone);
     if (!existing) {
@@ -454,11 +462,19 @@ export async function mirrorWNMessage(params: {
         phone: bestPhone,
         conversationId: conv.id,
         source: "whatsapp",
-        createdByInstance: params.phoneNumberId,
+        createdByInstance: canonicalKey,
         isActive: true,
       } as any);
-    } else if (realName && (!existing.name || existing.name === existing.phone || existing.name === "Cliente")) {
-      await updateContact(existing.id, { name: realName });
+    } else {
+      const patch: Record<string, any> = {};
+      if (realName && (!existing.name || existing.name === existing.phone || existing.name === "Cliente")) {
+        patch.name = realName;
+      }
+      if (!existing.createdByInstance || existing.createdByInstance === params.phoneNumberId) {
+        patch.createdByInstance = canonicalKey;
+      }
+      if (!existing.conversationId) patch.conversationId = conv.id;
+      if (Object.keys(patch).length > 0) await updateContact(existing.id, patch);
     }
   } catch (err) {
     console.error("[WA-Multi] sync contato falhou:", err);
@@ -683,11 +699,20 @@ export async function mirrorOfficialMessage(params: {
 
   try {
     if (bestPhone) {
+      const canonicalKey = `official:${params.phoneNumberId}`;
       const existing = await getContactByPhone(bestPhone);
       if (!existing) {
-        await createContact({ name: bestName || bestPhone, phone: bestPhone, conversationId: conv.id, source: "whatsapp", createdByInstance: params.phoneNumberId, isActive: true } as any);
-      } else if (isInbound && bestName && (!existing.name || existing.name === existing.phone || existing.name === "Cliente")) {
-        await updateContact(existing.id, { name: bestName });
+        await createContact({ name: bestName || bestPhone, phone: bestPhone, conversationId: conv.id, source: "whatsapp", createdByInstance: canonicalKey, isActive: true } as any);
+      } else {
+        const patch: Record<string, any> = {};
+        if (isInbound && bestName && (!existing.name || existing.name === existing.phone || existing.name === "Cliente")) {
+          patch.name = bestName;
+        }
+        if (!existing.createdByInstance || existing.createdByInstance === params.phoneNumberId) {
+          patch.createdByInstance = canonicalKey;
+        }
+        if (!existing.conversationId) patch.conversationId = conv.id;
+        if (Object.keys(patch).length > 0) await updateContact(existing.id, patch);
       }
     }
   } catch (err) { console.error("[Official] sync contato falhou:", err); }
@@ -886,6 +911,7 @@ export async function mirrorZernioMessage(params: {
   // Sync agenda de contatos
   try {
     if (bestPhone) {
+      const canonicalKey = params.accountId ? `zernio:${params.accountId}` : "zernio";
       const existing = await getContactByPhone(bestPhone);
       if (!existing) {
         await createContact({
@@ -893,11 +919,19 @@ export async function mirrorZernioMessage(params: {
           phone: bestPhone,
           conversationId: conv.id,
           source: "whatsapp",
-          createdByInstance: "zernio",
+          createdByInstance: canonicalKey,
           isActive: true,
         } as any);
-      } else if (isInbound && bestName && (!existing.name || existing.name === existing.phone || existing.name === "Cliente")) {
-        await updateContact(existing.id, { name: bestName });
+      } else {
+        const patch: Record<string, any> = {};
+        if (isInbound && bestName && (!existing.name || existing.name === existing.phone || existing.name === "Cliente")) {
+          patch.name = bestName;
+        }
+        if (!existing.createdByInstance || existing.createdByInstance === "zernio") {
+          patch.createdByInstance = canonicalKey;
+        }
+        if (!existing.conversationId) patch.conversationId = conv.id;
+        if (Object.keys(patch).length > 0) await updateContact(existing.id, patch);
       }
     }
   } catch (err) {
@@ -3011,11 +3045,50 @@ export async function listContacts(opts?: { search?: string; tag?: string; sourc
     conditions.push(eq(contacts.kind, opts.kind));
   }
   if (opts?.createdByInstance) {
-    if (opts.createdByInstance === "matriz") {
-      conditions.push(sql`${contacts.createdByInstance} IS NULL`);
-    } else {
-      conditions.push(eq(contacts.createdByInstance, opts.createdByInstance));
+    const instKey = opts.createdByInstance;
+    const convCond = instKey === "matriz"
+      ? and(eq(conversations.channel, "whatsapp" as any), isNull(conversations.instanceName))
+      : instKey.startsWith("official:")
+        ? and(eq(conversations.channel, "whatsapp" as any), eq(conversations.instanceName, instKey.slice("official:".length)))
+        : instKey.startsWith("zernio:")
+          ? and(eq(conversations.channel, "zernio" as any), eq(conversations.instanceName, instKey.slice("zernio:".length)))
+          : instKey === "instagram"
+            ? eq(conversations.channel, "instagram" as any)
+            : and(eq(conversations.channel, "evolution" as any), eq(conversations.instanceName, instKey));
+
+    // Inclui contatos que ENTRARAM por essa instância OU que CONVERSARAM com ela
+    const convPhonesRows = await db
+      .select({ phone: conversations.phone })
+      .from(conversations)
+      .where(convCond);
+    const expandedPhones = new Set<string>();
+    for (const r of convPhonesRows) {
+      if (!r.phone) continue;
+      expandedPhones.add(r.phone);
+      for (const v of phoneVariations(r.phone)) expandedPhones.add(v);
     }
+
+    const ors: any[] = [];
+    if (instKey === "matriz") {
+      ors.push(and(isNull(contacts.createdByInstance), eq(contacts.source, "whatsapp" as any)));
+    } else if (instKey.startsWith("official:")) {
+      const bare = instKey.slice("official:".length);
+      ors.push(inArray(contacts.createdByInstance, [instKey, bare]));
+    } else if (instKey.startsWith("zernio:")) {
+      const bare = instKey.slice("zernio:".length);
+      ors.push(inArray(contacts.createdByInstance, [instKey, bare]));
+    } else {
+      ors.push(eq(contacts.createdByInstance, instKey));
+    }
+    if (expandedPhones.size > 0) {
+      const phoneArr = Array.from(expandedPhones);
+      if (phoneArr.length <= 5000) {
+        ors.push(inArray(contacts.phone, phoneArr));
+      } else {
+        ors.push(sql`EXISTS (SELECT 1 FROM conversations cv WHERE cv.phone = ${contacts.phone} AND ${convCond})`);
+      }
+    }
+    conditions.push(or(...ors)!);
   }
   if (opts?.search && opts.search.trim()) {
     const q = opts.search.trim();
