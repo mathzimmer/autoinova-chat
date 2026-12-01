@@ -697,8 +697,14 @@ export const leadRouter = router({
     .query(async ({ input, ctx }) => {
       const { buildDailySellerDigest } = await import("../dailyLeadDigest");
       const member = await currentTeamMember(ctx);
-      const onlyMemberId = member && member.cargo === "vendedor" ? member.id : null;
-      return buildDailySellerDigest({ date: input?.date, days: input?.days ?? 1, onlyMemberId });
+      let onlyMemberId: number | null = null;
+      let allowedSources: string[] | null = null;
+      if (member && member.cargo === "vendedor") {
+        onlyMemberId = member.id;
+        const { allowedInboxSourcesForMember } = await import("../db");
+        allowedSources = await allowedInboxSourcesForMember(member.id);
+      }
+      return buildDailySellerDigest({ date: input?.date, days: input?.days ?? 1, onlyMemberId, allowedSources });
     }),
 
   getDailyDigestConfig: adminProcedure.query(async () => {

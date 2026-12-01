@@ -35,17 +35,22 @@ export interface DigestLeadItem {
   waitingMinutes: number | null;
   visitedStore: boolean;
   creditApproved: string | null;
+  quality: string | null;
+  origin: string;
   summary: string | null;
   nextAction: string | null;
-  instanceLabel: string | null;
+  instanceKey: string;
+  instanceLabel: string;
   lastMessageAt: number | null;
   isNewInPeriod: boolean;
 }
 
 export interface DigestSellerGroup {
-  sellerKey: string;
+  sellerKey: string; // chave da instância (ex: official:123..., evolution:xyz, matriz)
   sellerId: number | null;
-  sellerName: string;
+  sellerName: string; // nome legível da instância / vendedor
+  channelType?: string; // Oficial | Zernio | Evolution | Instagram | Matriz
+  instancePhone?: string | null;
   totalActive: number;
   newCount: number;
   unansweredCount: number;
@@ -151,6 +156,7 @@ export async function buildDailySellerDigest(opts?: {
   date?: string;
   days?: number;
   onlyMemberId?: number | null;
+  allowedSources?: string[] | null;
 }): Promise<DailyDigestResult> {
   const { dateStr: todayBR } = nowBrazilParts();
   const targetDate = opts?.date && /^\d{4}-\d{2}-\d{2}$/.test(opts.date) ? opts.date : todayBR;
@@ -190,6 +196,7 @@ export async function buildDailySellerDigest(opts?: {
     teamMembers,
     whatsappNumbers,
     zernioInstances,
+    evolutionInstances,
     vehicles: vehiclesTable,
   } = await import("../drizzle/schema");
   const { eq, and, gte, lte, or, inArray, desc, sql } = await import("drizzle-orm");
@@ -235,8 +242,8 @@ export async function buildDailySellerDigest(opts?: {
   const leadIds = periodLeads.map((l) => l.id);
   const directConvIds = periodLeads.map((l) => l.conversationId);
 
-  // Carrega todas as conversas associadas a esses leads + metadados de vendedores e números oficiais
-  const [allLeadConvs, members, officialNums, zernioNums] = await Promise.all([
+  // Carrega todas as conversas associadas a esses leads + metadados de instâncias e vendedores
+  const [allLeadConvs, members, officialNums, zernioNums, evoNums] = await Promise.all([
     db.select({
       id: convsTable.id,
       leadId: convsTable.leadId,
@@ -251,11 +258,13 @@ export async function buildDailySellerDigest(opts?: {
     db.select().from(teamMembers),
     db.select().from(whatsappNumbers).catch(() => [] as any[]),
     db.select().from(zernioInstances).catch(() => [] as any[]),
+    db.select().from(evolutionInstances).catch(() => [] as any[]),
   ]);
 
   const memberById = new Map<number, any>(members.map((m) => [m.id, m]));
   const officialByPnid = new Map<string, any>(officialNums.map((n: any) => [String(n.phoneNumberId), n]));
   const zernioByAcc = new Map<string, any>(zernioNums.map((z: any) => [String(z.accountId), z]));
+  const evoByName = new Map<string, any>(evoNums.map((e: any) => [String(e.instanceName), e]));
 
   // Última conversa de cada lead
   const recentConvByLead = new Map<number, any>();
@@ -299,13 +308,21 @@ export async function buildDailySellerDigest(opts?: {
   }
 
   const groups = new Map<string, DigestSellerGroup>();
-  const ensureGroup = (key: string, sellerId: number | null, sellerName: string): DigestSellerGroup => {
+  const ensureGroup = (
+    key: string,
+    sellerId: number | null,
+    sellerName: string,
+    channelType?: string,
+    instancePhone?: string | null,
+  ): DigestSellerGroup => {
     let g = groups.get(key);
     if (!g) {
       g = {
         sellerKey: key,
         sellerId,
         sellerName,
+        channelType,
+        instancePhone: instancePhone || null,
         totalActive: 0,
         newCount: 0,
         unansweredCount: 0,
@@ -323,6 +340,7 @@ export async function buildDailySellerDigest(opts?: {
     return g;
   };
 
+  const allowedSet = opts?.allowedSources ? new Set(opts.allowedSources) : null;
   const nowMs = Date.now();
   const totals = { ...empty.totals };
 
@@ -330,33 +348,61 @@ export async function buildDailySellerDigest(opts?: {
     const conv = recentConvByLead.get(lead.id) || convById.get(lead.conversationId) || null;
     const convId = conv?.id || lead.conversationId;
 
-    // Resolve vendedor dono: ownerId do lead → assignedTo da conversa → dono do número oficial em coexistência
-    const officialRec = conv?.channel === "whatsapp" && conv?.instanceName
-      ? officialByPnid.get(String(conv.instanceName))
-      : null;
+    // Resolve INSTÂNCIA (cada instância = um vendedor / canal de atendimento)
+    let instanceKey = "matriz";
+    let instanceLabel = "WhatsApp Matriz";
+    let channelType = "Matriz";
+    let instancePhone: string | null = null;
+    let linkedMemberId: number | null = lead.ownerId ?? conv?.assignedTo ?? null;
 
-    const ownerMemberId: number | null =
-      lead.ownerId ??
-      conv?.assignedTo ??
-      officialRec?.assignedUserId ??
-      null;
+    if (conv) {
+      if (conv.channel === "whatsapp" && conv.instanceName) {
+        const pnid = String(conv.instanceName);
+        const rec = officialByPnid.get(pnid);
+        instanceKey = `official:${pnid}`;
+        instanceLabel = rec?.displayName || rec?.phoneDisplay || pnid;
+        channelType = rec?.mode === "agent_v2" ? "Recepção IA" : "Oficial";
+        instancePhone = rec?.phoneDisplay || null;
+        if (rec?.assignedUserId) linkedMemberId = rec.assignedUserId;
+      } else if (conv.channel === "zernio" && conv.instanceName) {
+        const acc = String(conv.instanceName);
+        const rec = zernioByAcc.get(acc);
+        instanceKey = `zernio:${acc}`;
+        instanceLabel = rec?.displayName || rec?.phone || "Recepção";
+        channelType = "Zernio";
+        instancePhone = rec?.phone || null;
+      } else if (conv.channel === "evolution" && conv.instanceName) {
+        const ename = String(conv.instanceName);
+        const rec = evoByName.get(ename);
+        instanceKey = ename;
+        instanceLabel = rec?.displayName || ename;
+        channelType = "Evolution";
+        instancePhone = rec?.phone || null;
+      } else if (conv.channel === "instagram") {
+        instanceKey = conv.instanceName ? `ig:${conv.instanceName}` : "instagram";
+        instanceLabel = "Instagram";
+        channelType = "Instagram";
+      } else if (conv.channel === "facebook") {
+        instanceKey = "facebook";
+        instanceLabel = "Facebook";
+        channelType = "Facebook";
+      } else {
+        instanceKey = "matriz";
+        instanceLabel = "WhatsApp Matriz";
+        channelType = "Matriz";
+      }
+    }
 
-    if (opts?.onlyMemberId && ownerMemberId !== opts.onlyMemberId) continue;
+    // Escopo de vendedor logado: enxerga apenas suas instâncias (ou leads atribuídos a ele)
+    if (allowedSet) {
+      const inAllowedSource = allowedSet.has(instanceKey) || (conv?.channel === "instagram" && allowedSet.has("instagram"));
+      const isOwner = opts?.onlyMemberId != null && linkedMemberId === opts.onlyMemberId;
+      if (!inAllowedSource && !isOwner) continue;
+    } else if (opts?.onlyMemberId && linkedMemberId !== opts.onlyMemberId) {
+      continue;
+    }
 
-    const member = ownerMemberId ? memberById.get(ownerMemberId) : null;
-    const sellerKey = member ? `m:${member.id}` : "__unassigned__";
-    const sellerName = member ? member.name : "Sem vendedor / Fila da IA";
-
-    const instanceLabel = conv
-      ? conv.channel === "whatsapp" && conv.instanceName
-        ? (officialRec?.displayName || officialRec?.phoneDisplay || conv.instanceName)
-        : conv.channel === "zernio"
-          ? (zernioByAcc.get(String(conv.instanceName || ""))?.displayName || "Recepção")
-          : conv.channel === "instagram"
-            ? "Instagram"
-            : conv.instanceName || "Matriz"
-      : null;
-
+    const member = linkedMemberId ? memberById.get(linkedMemberId) : null;
     const lastMsg = lastSenderByConv.get(convId);
     const closedOrLost = lead.funnelStatus === "fechado" || lead.funnelStatus === "perdido";
     const unanswered = !closedOrLost && lastMsg?.senderType === "customer";
@@ -371,6 +417,14 @@ export async function buildDailySellerDigest(opts?: {
     const vehicleLabel = veh
       ? `${veh.brand} ${veh.model}${veh.year ? ` ${veh.year}` : ""}`
       : (lead.vehicleInterest || insight?.vehicleInterest || null);
+
+    const origin = (lead as any).ctwaId
+      ? "Meta Ads"
+      : (lead as any).metaLeadId
+        ? "Lead Ads"
+        : (lead as any).utmSource
+          ? String((lead as any).utmSource)
+          : "Orgânico";
 
     const isNewInPeriod = Boolean(lead.createdAt && lead.createdAt.getTime() >= startMs && lead.createdAt.getTime() <= endMs);
     const isHot = lead.temperature === "quente" || lead.temperature === "muito_quente";
@@ -387,14 +441,17 @@ export async function buildDailySellerDigest(opts?: {
       waitingMinutes,
       visitedStore: !!lead.visitedStore,
       creditApproved: lead.creditApproved || null,
+      quality: (lead as any).quality || null,
+      origin,
       summary: (insight?.summary || lead.notes || null) ? String(insight?.summary || lead.notes).replace(/\s+/g, " ").trim().slice(0, 180) : null,
       nextAction: insight?.nextAction ? String(insight.nextAction).trim().slice(0, 140) : null,
+      instanceKey,
       instanceLabel,
       lastMessageAt: conv?.lastMessageAt ? Number(conv.lastMessageAt) : null,
       isNewInPeriod,
     };
 
-    const g = ensureGroup(sellerKey, member?.id ?? null, sellerName);
+    const g = ensureGroup(instanceKey, member?.id ?? null, instanceLabel, channelType, instancePhone);
     g.totalActive += 1;
     if (isNewInPeriod) { g.newCount += 1; totals.newCount += 1; }
     if (unanswered) {
@@ -481,7 +538,7 @@ export function formatDailyDigestForWhatsApp(d: DailyDigestResult): string {
   for (const s of d.sellers) {
     lines.push("");
     const waitTxt = s.unansweredCount > 0 ? ` | ⚠️ ${s.unansweredCount} sem resp.${s.maxWaitMinutes ? ` (máx ${fmtWait(s.maxWaitMinutes)})` : ""}` : " | ✅ em dia";
-    lines.push(`👤 *${s.sellerName}* — ${s.totalActive} lead(s)${waitTxt}`);
+    lines.push(`📱 *${s.sellerName}* — ${s.totalActive} lead(s)${waitTxt}`);
     const extras: string[] = [];
     if (s.hotCount) extras.push(`🔥 ${s.hotCount} quente(s)`);
     if (s.visitedCount) extras.push(`🏪 ${s.visitedCount} visita(s)`);
