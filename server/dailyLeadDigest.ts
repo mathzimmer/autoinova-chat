@@ -8,12 +8,57 @@
 import { getDb, getSetting, upsertSetting } from "./db";
 import { withJobLock } from "./jobLock";
 
+export interface DigestFieldOptions {
+  phone: boolean;
+  vehicle: boolean;
+  funnel: boolean;
+  payment: boolean;
+  origin: boolean;
+  signals: boolean;
+  objections: boolean;
+  summary: boolean;
+  nextAction: boolean;
+}
+
+export interface DigestTemplateConfig {
+  title: string;
+  showPlacarGeral: boolean;
+  leadFilterMode: "all" | "priority" | "unanswered_only";
+  maxLeadsPerInstance: number; // 0 = só placar executivo; 999 = todos
+  includedInstances: string[]; // vazio = todas
+  fields: DigestFieldOptions;
+  footerNote: string;
+}
+
+export const DEFAULT_DIGEST_FIELDS: DigestFieldOptions = {
+  phone: false,
+  vehicle: true,
+  funnel: true,
+  payment: false,
+  origin: false,
+  signals: true,
+  objections: false,
+  summary: true,
+  nextAction: true,
+};
+
+export const DEFAULT_DIGEST_TEMPLATE: DigestTemplateConfig = {
+  title: "RESUMO DIÁRIO DE LEADS — AUTO INOVA",
+  showPlacarGeral: true,
+  leadFilterMode: "all",
+  maxLeadsPerInstance: 4,
+  includedInstances: [],
+  fields: { ...DEFAULT_DIGEST_FIELDS },
+  footerNote: "",
+};
+
 export interface DailyDigestConfig {
   enabled: boolean;
   hour: string; // HH:mm no horário de Brasília (default "17:00")
   phones: string[]; // telefones que recebem o boletim
   includeWeekends: boolean;
   lastSentDate?: string; // YYYY-MM-DD (evita reenvio no mesmo dia)
+  template: DigestTemplateConfig;
 }
 
 export const DEFAULT_DIGEST_CONFIG: DailyDigestConfig = {
@@ -21,6 +66,7 @@ export const DEFAULT_DIGEST_CONFIG: DailyDigestConfig = {
   hour: "17:00",
   phones: [],
   includeWeekends: false,
+  template: { ...DEFAULT_DIGEST_TEMPLATE, fields: { ...DEFAULT_DIGEST_FIELDS } },
 };
 
 export interface DigestLeadItem {
@@ -37,6 +83,11 @@ export interface DigestLeadItem {
   creditApproved: string | null;
   quality: string | null;
   origin: string;
+  paymentMethod: string | null;
+  downPayment: string | null;
+  tradeVehicle: string | null;
+  objections: string[];
+  score: number | null;
   summary: string | null;
   nextAction: string | null;
   instanceKey: string;
@@ -65,10 +116,13 @@ export interface DigestSellerGroup {
 }
 
 export interface DailyDigestResult {
-  date: string; // YYYY-MM-DD (Brasília)
+  date: string; // YYYY-MM-DD (Brasília — data fim)
+  startDate: string; // YYYY-MM-DD (Brasília — data início)
+  endDate: string; // YYYY-MM-DD (Brasília — data fim)
   days: number;
   periodLabel: string;
   generatedAt: string;
+  template: DigestTemplateConfig;
   totals: {
     totalActive: number;
     newCount: number;
@@ -105,15 +159,93 @@ export function nowBrazilParts(): { dateStr: string; hhmm: string; dayOfWeek: nu
   return { dateStr, hhmm, dayOfWeek };
 }
 
-function dateBoundsBR(dateStr: string, days = 1): { start: Date; end: Date } {
-  const safeDays = Math.min(Math.max(days || 1, 1), 30);
-  // Brasil está em UTC-3 (sem horário de verão desde 2019)
-  const end = new Date(`${dateStr}T23:59:59.999-03:00`);
-  const start = new Date(`${dateStr}T00:00:00.000-03:00`);
-  if (safeDays > 1) {
-    start.setTime(start.getTime() - (safeDays - 1) * 24 * 60 * 60 * 1000);
+function resolveDateRangeBR(opts?: {
+  date?: string;
+  days?: number;
+  startDate?: string;
+  endDate?: string;
+}): { startDate: string; endDate: string; days: number; start: Date; end: Date } {
+  const { dateStr: todayBR } = nowBrazilParts();
+  const isIso = (s?: string): s is string => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s);
+
+  if (isIso(opts?.startDate) || isIso(opts?.endDate)) {
+    let sIso = isIso(opts?.startDate) ? opts!.startDate! : (isIso(opts?.endDate) ? opts!.endDate! : todayBR);
+    let eIso = isIso(opts?.endDate) ? opts!.endDate! : sIso;
+    if (sIso > eIso) {
+      const tmp = sIso;
+      sIso = eIso;
+      eIso = tmp;
+    }
+    const start = new Date(`${sIso}T00:00:00.000-03:00`);
+    const end = new Date(`${eIso}T23:59:59.999-03:00`);
+    const diffDays = Math.max(1, Math.round((end.getTime() - start.getTime() + 1) / 86400000));
+    // Limite máximo de 90 dias para não sobrecarregar a query
+    if (diffDays > 90) {
+      const clampedStart = new Date(end.getTime() - 89 * 86400000 - (23 * 3600000 + 59 * 60000 + 59999));
+      const clampedIso = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "America/Sao_Paulo",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(clampedStart);
+      return {
+        startDate: clampedIso,
+        endDate: eIso,
+        days: 90,
+        start: new Date(`${clampedIso}T00:00:00.000-03:00`),
+        end,
+      };
+    }
+    return { startDate: sIso, endDate: eIso, days: diffDays, start, end };
   }
-  return { start, end };
+
+  const endIso = isIso(opts?.date) ? opts!.date! : todayBR;
+  const safeDays = Math.min(Math.max(opts?.days ?? 1, 1), 90);
+  const end = new Date(`${endIso}T23:59:59.999-03:00`);
+  const start = new Date(`${endIso}T00:00:00.000-03:00`);
+  if (safeDays > 1) {
+    start.setTime(start.getTime() - (safeDays - 1) * 86400000);
+  }
+  const startIso = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Sao_Paulo",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(start);
+  return { startDate: startIso, endDate: endIso, days: safeDays, start, end };
+}
+
+function normalizeTemplate(raw: any): DigestTemplateConfig {
+  const f = raw?.fields && typeof raw.fields === "object" ? raw.fields : {};
+  const leadFilterMode = raw?.leadFilterMode === "priority" || raw?.leadFilterMode === "unanswered_only"
+    ? raw.leadFilterMode
+    : "all";
+  const maxLeads = typeof raw?.maxLeadsPerInstance === "number" && Number.isFinite(raw.maxLeadsPerInstance)
+    ? Math.min(Math.max(Math.round(raw.maxLeadsPerInstance), 0), 999)
+    : DEFAULT_DIGEST_TEMPLATE.maxLeadsPerInstance;
+  return {
+    title: typeof raw?.title === "string" && raw.title.trim()
+      ? raw.title.trim().slice(0, 120)
+      : DEFAULT_DIGEST_TEMPLATE.title,
+    showPlacarGeral: raw?.showPlacarGeral !== undefined ? !!raw.showPlacarGeral : true,
+    leadFilterMode,
+    maxLeadsPerInstance: maxLeads,
+    includedInstances: Array.isArray(raw?.includedInstances)
+      ? raw.includedInstances.map((s: any) => String(s || "").trim()).filter(Boolean)
+      : [],
+    fields: {
+      phone: f.phone !== undefined ? !!f.phone : DEFAULT_DIGEST_FIELDS.phone,
+      vehicle: f.vehicle !== undefined ? !!f.vehicle : DEFAULT_DIGEST_FIELDS.vehicle,
+      funnel: f.funnel !== undefined ? !!f.funnel : DEFAULT_DIGEST_FIELDS.funnel,
+      payment: f.payment !== undefined ? !!f.payment : DEFAULT_DIGEST_FIELDS.payment,
+      origin: f.origin !== undefined ? !!f.origin : DEFAULT_DIGEST_FIELDS.origin,
+      signals: f.signals !== undefined ? !!f.signals : DEFAULT_DIGEST_FIELDS.signals,
+      objections: f.objections !== undefined ? !!f.objections : DEFAULT_DIGEST_FIELDS.objections,
+      summary: f.summary !== undefined ? !!f.summary : DEFAULT_DIGEST_FIELDS.summary,
+      nextAction: f.nextAction !== undefined ? !!f.nextAction : DEFAULT_DIGEST_FIELDS.nextAction,
+    },
+    footerNote: typeof raw?.footerNote === "string" ? raw.footerNote.trim().slice(0, 300) : "",
+  };
 }
 
 export async function getDailyDigestConfig(): Promise<DailyDigestConfig> {
@@ -130,23 +262,40 @@ export async function getDailyDigestConfig(): Promise<DailyDigestConfig> {
         phones,
         includeWeekends: !!p.includeWeekends,
         lastSentDate: typeof p.lastSentDate === "string" ? p.lastSentDate : undefined,
+        template: normalizeTemplate(p.template),
       };
     }
   } catch { /* fallback defaults */ }
-  return { ...DEFAULT_DIGEST_CONFIG };
+  return {
+    ...DEFAULT_DIGEST_CONFIG,
+    template: { ...DEFAULT_DIGEST_TEMPLATE, fields: { ...DEFAULT_DIGEST_FIELDS } },
+  };
 }
 
-export async function saveDailyDigestConfig(patch: Partial<DailyDigestConfig>, userId?: number): Promise<DailyDigestConfig> {
+export async function saveDailyDigestConfig(
+  patch: Partial<Omit<DailyDigestConfig, "template">> & {
+    template?: Partial<Omit<DigestTemplateConfig, "fields">> & { fields?: Partial<DigestFieldOptions> };
+  },
+  userId?: number,
+): Promise<DailyDigestConfig> {
   const current = await getDailyDigestConfig();
   const phones = patch.phones !== undefined
     ? patch.phones.map((s) => String(s || "").replace(/\D/g, "")).filter((s) => s.length >= 10)
     : current.phones;
+  const mergedTemplate = patch.template
+    ? normalizeTemplate({
+        ...current.template,
+        ...patch.template,
+        fields: { ...current.template.fields, ...(patch.template.fields || {}) },
+      })
+    : current.template;
   const next: DailyDigestConfig = {
     enabled: patch.enabled !== undefined ? !!patch.enabled : current.enabled,
     hour: patch.hour && /^\d{2}:\d{2}$/.test(patch.hour) ? patch.hour : current.hour,
     phones,
     includeWeekends: patch.includeWeekends !== undefined ? !!patch.includeWeekends : current.includeWeekends,
     lastSentDate: patch.lastSentDate !== undefined ? patch.lastSentDate : current.lastSentDate,
+    template: mergedTemplate,
   };
   await upsertSetting("daily_digest_config", JSON.stringify(next), userId);
   return next;
@@ -155,29 +304,33 @@ export async function saveDailyDigestConfig(patch: Partial<DailyDigestConfig>, u
 export async function buildDailySellerDigest(opts?: {
   date?: string;
   days?: number;
+  startDate?: string;
+  endDate?: string;
   onlyMemberId?: number | null;
   allowedSources?: string[] | null;
 }): Promise<DailyDigestResult> {
   const { dateStr: todayBR } = nowBrazilParts();
-  const targetDate = opts?.date && /^\d{4}-\d{2}-\d{2}$/.test(opts.date) ? opts.date : todayBR;
-  const days = Math.min(Math.max(opts?.days ?? 1, 1), 30);
-  const { start, end } = dateBoundsBR(targetDate, days);
+  const { startDate, endDate, days, start, end } = resolveDateRangeBR(opts);
   const startMs = start.getTime();
   const endMs = end.getTime();
+  const cfg = await getDailyDigestConfig();
 
   const fmtDateBR = (iso: string) => {
     const [y, m, d] = iso.split("-");
     return `${d}/${m}/${y}`;
   };
-  const periodLabel = days === 1
-    ? (targetDate === todayBR ? `Hoje (${fmtDateBR(targetDate)})` : fmtDateBR(targetDate))
-    : `Últimos ${days} dias (até ${fmtDateBR(targetDate)})`;
+  const periodLabel = startDate === endDate
+    ? (endDate === todayBR ? `Hoje (${fmtDateBR(endDate)})` : fmtDateBR(endDate))
+    : `${fmtDateBR(startDate)} a ${fmtDateBR(endDate)} (${days} dias)`;
 
   const empty: DailyDigestResult = {
-    date: targetDate,
+    date: endDate,
+    startDate,
+    endDate,
     days,
     periodLabel,
     generatedAt: new Date().toISOString(),
+    template: cfg.template,
     totals: {
       totalActive: 0, newCount: 0, unansweredCount: 0, hotCount: 0,
       visitedCount: 0, creditApprovedCount: 0, wonCount: 0, lostCount: 0,
@@ -429,6 +582,13 @@ export async function buildDailySellerDigest(opts?: {
     const isNewInPeriod = Boolean(lead.createdAt && lead.createdAt.getTime() >= startMs && lead.createdAt.getTime() <= endMs);
     const isHot = lead.temperature === "quente" || lead.temperature === "muito_quente";
 
+    const rawObjections = Array.isArray(insight?.objections)
+      ? insight.objections.map((x: any) => String(x || "").trim()).filter(Boolean)
+      : [];
+    const tradeLabel = lead.tradeVehicle
+      ? `${lead.tradeVehicle}${lead.tradeYear ? ` ${lead.tradeYear}` : ""}`
+      : (insight?.tradeVehicle ? String(insight.tradeVehicle).trim() : null);
+
     const item: DigestLeadItem = {
       leadId: lead.id,
       conversationId: convId,
@@ -443,8 +603,13 @@ export async function buildDailySellerDigest(opts?: {
       creditApproved: lead.creditApproved || null,
       quality: (lead as any).quality || null,
       origin,
-      summary: (insight?.summary || lead.notes || null) ? String(insight?.summary || lead.notes).replace(/\s+/g, " ").trim().slice(0, 180) : null,
-      nextAction: insight?.nextAction ? String(insight.nextAction).trim().slice(0, 140) : null,
+      paymentMethod: lead.paymentMethod || null,
+      downPayment: lead.downPayment || null,
+      tradeVehicle: tradeLabel || null,
+      objections: rawObjections,
+      score: typeof insight?.score === "number" ? insight.score : (typeof lead.score === "number" ? lead.score : null),
+      summary: (insight?.summary || lead.notes || null) ? String(insight?.summary || lead.notes).replace(/\s+/g, " ").trim().slice(0, 220) : null,
+      nextAction: insight?.nextAction ? String(insight.nextAction).trim().slice(0, 160) : null,
       instanceKey,
       instanceLabel,
       lastMessageAt: conv?.lastMessageAt ? Number(conv.lastMessageAt) : null,
@@ -491,10 +656,13 @@ export async function buildDailySellerDigest(opts?: {
   sellers.sort((a, b) => b.totalActive - a.totalActive || b.unansweredCount - a.unansweredCount);
 
   return {
-    date: targetDate,
+    date: endDate,
+    startDate,
+    endDate,
     days,
     periodLabel,
     generatedAt: new Date().toISOString(),
+    template: cfg.template,
     totals,
     sellers,
     unassigned,
@@ -521,23 +689,62 @@ const FUNNEL_PT: Record<string, string> = {
   perdido: "Perdido",
 };
 
-/** Formata o Resumo Diário em texto enxuto e legível para envio no WhatsApp. */
-export function formatDailyDigestForWhatsApp(d: DailyDigestResult): string {
-  const lines: string[] = [];
-  lines.push(`📊 *RESUMO DIÁRIO DE LEADS — AUTO INOVA*`);
-  lines.push(`📅 ${d.periodLabel}`);
-  lines.push("");
-  lines.push(`*Placar Geral:*`);
-  lines.push(
-    `• Movimentados: *${d.totals.totalActive}* (${d.totals.newCount} novos)\n` +
-    `• Aguardando resposta: *${d.totals.unansweredCount}*\n` +
-    `• Quentes: *${d.totals.hotCount}* · Visitas: *${d.totals.visitedCount}* · Crédito OK: *${d.totals.creditApprovedCount}*\n` +
-    `• Fechados: *${d.totals.wonCount}* · Perdidos: *${d.totals.lostCount}*`
-  );
+/** Formata o Resumo Diário em texto enxuto e legível para envio no WhatsApp respeitando a personalização. */
+export function formatDailyDigestForWhatsApp(d: DailyDigestResult, templateOverride?: DigestTemplateConfig): string {
+  const tpl = normalizeTemplate(templateOverride || d.template);
+  const f = tpl.fields;
+  const includeSet = tpl.includedInstances.length > 0 ? new Set(tpl.includedInstances) : null;
 
-  for (const s of d.sellers) {
+  const sellersList = d.sellers.filter((s) => !includeSet || includeSet.has(s.sellerKey));
+
+  const filterLead = (l: DigestLeadItem) => {
+    if (tpl.leadFilterMode === "unanswered_only") return l.unanswered;
+    if (tpl.leadFilterMode === "priority") {
+      return l.unanswered || l.temperature === "quente" || l.temperature === "muito_quente";
+    }
+    return true;
+  };
+
+  // Recalcula placar caso existam instâncias filtradas no template
+  const totals = includeSet
+    ? sellersList.reduce(
+        (acc, s) => ({
+          totalActive: acc.totalActive + s.totalActive,
+          newCount: acc.newCount + s.newCount,
+          unansweredCount: acc.unansweredCount + s.unansweredCount,
+          hotCount: acc.hotCount + s.hotCount,
+          visitedCount: acc.visitedCount + s.visitedCount,
+          creditApprovedCount: acc.creditApprovedCount + s.creditApprovedCount,
+          wonCount: acc.wonCount + s.wonCount,
+          lostCount: acc.lostCount + s.lostCount,
+        }),
+        { totalActive: 0, newCount: 0, unansweredCount: 0, hotCount: 0, visitedCount: 0, creditApprovedCount: 0, wonCount: 0, lostCount: 0 },
+      )
+    : d.totals;
+
+  const lines: string[] = [];
+  lines.push(`📊 *${tpl.title}*`);
+  lines.push(`📅 ${d.periodLabel}`);
+
+  if (tpl.showPlacarGeral) {
     lines.push("");
-    const waitTxt = s.unansweredCount > 0 ? ` | ⚠️ ${s.unansweredCount} sem resp.${s.maxWaitMinutes ? ` (máx ${fmtWait(s.maxWaitMinutes)})` : ""}` : " | ✅ em dia";
+    lines.push(`*Placar Geral:*`);
+    lines.push(
+      `• Movimentados: *${totals.totalActive}* (${totals.newCount} novos)\n` +
+      `• Aguardando resposta: *${totals.unansweredCount}*\n` +
+      `• Quentes: *${totals.hotCount}* · Visitas: *${totals.visitedCount}* · Crédito OK: *${totals.creditApprovedCount}*\n` +
+      `• Fechados: *${totals.wonCount}* · Perdidos: *${totals.lostCount}*`
+    );
+  }
+
+  for (const s of sellersList) {
+    const matchingLeads = s.leads.filter(filterLead);
+    if (tpl.leadFilterMode !== "all" && matchingLeads.length === 0) continue;
+
+    lines.push("");
+    const waitTxt = s.unansweredCount > 0
+      ? ` | ⚠️ ${s.unansweredCount} sem resp.${s.maxWaitMinutes ? ` (máx ${fmtWait(s.maxWaitMinutes)})` : ""}`
+      : " | ✅ em dia";
     lines.push(`📱 *${s.sellerName}* — ${s.totalActive} lead(s)${waitTxt}`);
     const extras: string[] = [];
     if (s.hotCount) extras.push(`🔥 ${s.hotCount} quente(s)`);
@@ -546,23 +753,61 @@ export function formatDailyDigestForWhatsApp(d: DailyDigestResult): string {
     if (s.wonCount) extras.push(`🏆 ${s.wonCount} fechado(s)`);
     if (extras.length) lines.push(`   ${extras.join(" · ")}`);
 
-    // Top 4 leads prioritários do vendedor (sem resposta e quentes primeiro)
-    for (const l of s.leads.slice(0, 4)) {
-      const flag = l.unanswered ? `⏳${fmtWait(l.waitingMinutes)}` : l.temperature === "muito_quente" ? "🔥🔥" : l.temperature === "quente" ? "🔥" : "•";
-      const carro = l.vehicle ? ` — ${l.vehicle}` : "";
-      const etapa = FUNNEL_PT[l.funnelStatus] || l.funnelStatus;
-      lines.push(`   ${flag} *${l.name}*${carro} (${etapa})`);
-      if (l.nextAction) lines.push(`      ↳ ${l.nextAction.slice(0, 95)}`);
-      else if (l.summary) lines.push(`      ↳ ${l.summary.slice(0, 95)}`);
-    }
-    if (s.leads.length > 4) {
-      lines.push(`   _+ ${s.leads.length - 4} outro(s) lead(s) no CRM_`);
+    if (tpl.maxLeadsPerInstance > 0) {
+      const cap = tpl.maxLeadsPerInstance >= 999 ? matchingLeads.length : tpl.maxLeadsPerInstance;
+      for (const l of matchingLeads.slice(0, cap)) {
+        const flag = l.unanswered
+          ? `⏳${fmtWait(l.waitingMinutes)}`
+          : l.temperature === "muito_quente"
+            ? "🔥🔥"
+            : l.temperature === "quente"
+              ? "🔥"
+              : "•";
+        const carro = f.vehicle && l.vehicle ? ` — ${l.vehicle}` : "";
+        const etapa = f.funnel ? ` (${FUNNEL_PT[l.funnelStatus] || l.funnelStatus})` : "";
+        const tel = f.phone && l.phone ? ` · ${l.phone}` : "";
+        lines.push(`   ${flag} *${l.name}*${carro}${etapa}${tel}`);
+
+        const tags: string[] = [];
+        if (f.payment) {
+          const payParts = [
+            l.paymentMethod,
+            l.downPayment ? `Entrada ${l.downPayment}` : null,
+            l.tradeVehicle ? `Troca: ${l.tradeVehicle}` : null,
+          ].filter(Boolean);
+          if (payParts.length) tags.push(`💰 ${payParts.join(" · ")}`);
+        }
+        if (f.origin && l.origin && l.origin !== "Orgânico") tags.push(`📣 ${l.origin}`);
+        if (f.signals) {
+          if (l.visitedStore) tags.push("🏪 Visitou");
+          if (l.creditApproved === "sim") tags.push("💳 Crédito OK");
+        }
+        if (tags.length) lines.push(`      ${tags.join(" | ")}`);
+
+        if (f.objections && l.objections.length > 0) {
+          lines.push(`      🚧 Objeção: ${l.objections.slice(0, 2).join(", ").slice(0, 95)}`);
+        }
+        if (f.summary && l.summary) {
+          lines.push(`      📝 ${l.summary.slice(0, 110)}`);
+        }
+        if (f.nextAction && l.nextAction) {
+          lines.push(`      ↳ ${l.nextAction.slice(0, 100)}`);
+        }
+      }
+      if (matchingLeads.length > cap) {
+        lines.push(`   _+ ${matchingLeads.length - cap} outro(s) lead(s) no CRM_`);
+      }
     }
   }
 
-  if (d.unassigned && d.unassigned.totalActive > 0) {
+  if (!includeSet && d.unassigned && d.unassigned.totalActive > 0) {
     lines.push("");
     lines.push(`🤖 *Sem vendedor / Fila da IA:* ${d.unassigned.totalActive} lead(s) (${d.unassigned.unansweredCount} sem resposta)`);
+  }
+
+  if (tpl.footerNote) {
+    lines.push("");
+    lines.push(`_${tpl.footerNote}_`);
   }
 
   const text = lines.join("\n").trim();
@@ -617,14 +862,24 @@ async function sendDigestMessage(phone: string, text: string): Promise<{ success
   return { success: false, error: "Nenhum canal WhatsApp ativo para envio" };
 }
 
-export async function sendDailyDigestNow(opts?: { phone?: string; date?: string }): Promise<{ sent: number; failed: number; preview: string; errors: string[] }> {
+export async function sendDailyDigestNow(opts?: {
+  phone?: string;
+  date?: string;
+  startDate?: string;
+  endDate?: string;
+}): Promise<{ sent: number; failed: number; preview: string; errors: string[] }> {
   const cfg = await getDailyDigestConfig();
   const phones = opts?.phone
     ? [opts.phone.replace(/\D/g, "")].filter((p) => p.length >= 10)
     : cfg.phones;
 
-  const digest = await buildDailySellerDigest({ date: opts?.date, days: 1 });
-  const text = formatDailyDigestForWhatsApp(digest);
+  const digest = await buildDailySellerDigest({
+    date: opts?.date,
+    startDate: opts?.startDate,
+    endDate: opts?.endDate,
+    days: 1,
+  });
+  const text = formatDailyDigestForWhatsApp(digest, cfg.template);
 
   if (phones.length === 0) {
     return { sent: 0, failed: 0, preview: text, errors: ["Nenhum telefone configurado para receber o resumo."] };

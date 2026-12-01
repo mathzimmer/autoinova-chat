@@ -692,7 +692,9 @@ export const leadRouter = router({
   dailyDigest: protectedProcedure
     .input(z.object({
       date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-      days: z.number().min(1).max(30).optional(),
+      days: z.number().min(1).max(90).optional(),
+      startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+      endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
     }).optional())
     .query(async ({ input, ctx }) => {
       const { buildDailySellerDigest } = await import("../dailyLeadDigest");
@@ -704,7 +706,14 @@ export const leadRouter = router({
         const { allowedInboxSourcesForMember } = await import("../db");
         allowedSources = await allowedInboxSourcesForMember(member.id);
       }
-      return buildDailySellerDigest({ date: input?.date, days: input?.days ?? 1, onlyMemberId, allowedSources });
+      return buildDailySellerDigest({
+        date: input?.date,
+        days: input?.days,
+        startDate: input?.startDate,
+        endDate: input?.endDate,
+        onlyMemberId,
+        allowedSources,
+      });
     }),
 
   getDailyDigestConfig: adminProcedure.query(async () => {
@@ -718,6 +727,25 @@ export const leadRouter = router({
       hour: z.string().regex(/^\d{2}:\d{2}$/).optional(),
       phones: z.array(z.string()).optional(),
       includeWeekends: z.boolean().optional(),
+      template: z.object({
+        title: z.string().max(120).optional(),
+        showPlacarGeral: z.boolean().optional(),
+        leadFilterMode: z.enum(["all", "priority", "unanswered_only"]).optional(),
+        maxLeadsPerInstance: z.number().min(0).max(999).optional(),
+        includedInstances: z.array(z.string()).optional(),
+        footerNote: z.string().max(300).optional(),
+        fields: z.object({
+          phone: z.boolean().optional(),
+          vehicle: z.boolean().optional(),
+          funnel: z.boolean().optional(),
+          payment: z.boolean().optional(),
+          origin: z.boolean().optional(),
+          signals: z.boolean().optional(),
+          objections: z.boolean().optional(),
+          summary: z.boolean().optional(),
+          nextAction: z.boolean().optional(),
+        }).optional(),
+      }).optional(),
     }))
     .mutation(async ({ input, ctx }) => {
       const { saveDailyDigestConfig } = await import("../dailyLeadDigest");
@@ -728,9 +756,16 @@ export const leadRouter = router({
     .input(z.object({
       phone: z.string().optional(),
       date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+      startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+      endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
     }).optional())
     .mutation(async ({ input }) => {
       const { sendDailyDigestNow } = await import("../dailyLeadDigest");
-      return sendDailyDigestNow({ phone: input?.phone, date: input?.date });
+      return sendDailyDigestNow({
+        phone: input?.phone,
+        date: input?.date,
+        startDate: input?.startDate,
+        endDate: input?.endDate,
+      });
     }),
 });
