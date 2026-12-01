@@ -1,10 +1,12 @@
 import { useState, useRef, useEffect } from "react";
+import { useLocation } from "wouter";
 import { trpc } from "@/lib/trpc";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
-import { Bot, Send, RotateCcw, Loader2, Wrench, Settings2, Save } from "lucide-react";
+import { Bot, Send, RotateCcw, Loader2, Wrench, Settings2, Save, Radio, AlertTriangle, Sparkles } from "lucide-react";
 import { toast } from "sonner";
 
 type Msg = {
@@ -15,18 +17,24 @@ type Msg = {
 };
 
 export default function AgentSandbox() {
+  const [, setLocation] = useLocation();
   const [sessionId] = useState(() => `sim-${Date.now()}`);
   const [messages, setMessages] = useState<Msg[]>([]);
   const [input, setInput] = useState("");
   const [showConfig, setShowConfig] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
 
+  const connectionsQuery = trpc.automationAi.listConnections.useQuery();
+  const settingsQuery = trpc.settings.getAll.useQuery();
+  const globalAiPaused = (settingsQuery.data as Record<string, string> | undefined)?.global_ai_enabled === "false";
+  const activeChannels = ((connectionsQuery.data as any[]) || []).filter((c) => c.aiAuto);
+
   const cfgQuery = trpc.agentV2.getConfig.useQuery();
   const [model, setModel] = useState("");
   const [persona, setPersona] = useState("");
   const [rules, setRules] = useState("");
   const [faq, setFaq] = useState("");
-  const [temperature, setTemperature] = useState(0.5);
+  const [temperature, setTemperature] = useState(0.2);
   const [searchLimit, setSearchLimit] = useState(6);
   const [searchOrdem, setSearchOrdem] = useState<"barato" | "caro" | "novo" | "km">("barato");
   const [fotoPrimeiro, setFotoPrimeiro] = useState(true);
@@ -39,7 +47,11 @@ export default function AgentSandbox() {
   }, [cfgQuery.data]);
 
   const saveCfg = trpc.agentV2.setConfig.useMutation({
-    onSuccess: () => { cfgQuery.refetch(); toast.success("Config salva."); },
+    onSuccess: () => { cfgQuery.refetch(); toast.success("Configuração do Agente Principal salva!"); },
+    onError: (e) => toast.error("Erro: " + e.message),
+  });
+  const resetDefaults = trpc.agentV2.resetDefaults.useMutation({
+    onSuccess: () => { cfgQuery.refetch(); toast.success("Padrão Triagem Curta restaurado (modelo gpt-4.1-mini, temp 0.2)!"); },
     onError: (e) => toast.error("Erro: " + e.message),
   });
 
@@ -86,26 +98,83 @@ export default function AgentSandbox() {
   return (
     <div className="h-full flex flex-col">
       {/* Header */}
-      <div className="flex items-center justify-between p-4 border-b border-border">
+      <div className="flex flex-wrap items-center justify-between gap-3 p-4 border-b border-border bg-card/40">
         <div className="flex items-center gap-2.5">
           <div className="p-2 rounded-lg bg-primary/10"><Bot className="h-5 w-5 text-primary" /></div>
           <div>
-            <h1 className="text-lg font-bold text-foreground">Simulador do Agente (novo)</h1>
-            <p className="text-xs text-muted-foreground">Isolado do sistema · estoque real (só leitura) · não envia nada a clientes.</p>
+            <div className="flex items-center gap-2">
+              <h1 className="text-lg font-bold text-foreground">Agente Principal (Triagem & Distribuição)</h1>
+              <Badge variant="outline" className="text-[10px] border-primary/40 text-primary bg-primary/5">Único Agente Ativo</Badge>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Atende os canais ligados com estoque real + fotos e distribui para a loja do carro (ou rodízio geral).
+            </p>
           </div>
         </div>
         <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={() => setShowConfig((v) => !v)}><Settings2 className="h-4 w-4 mr-1" /> Configurar</Button>
-          <Button variant="outline" size="sm" onClick={clear}><RotateCcw className="h-4 w-4 mr-1" /> Nova conversa</Button>
+          <Button variant={showConfig ? "default" : "outline"} size="sm" onClick={() => setShowConfig((v) => !v)}>
+            <Settings2 className="h-4 w-4 mr-1" /> Configurar Agente
+          </Button>
+          <Button variant="outline" size="sm" onClick={clear}>
+            <RotateCcw className="h-4 w-4 mr-1" /> Nova simulação
+          </Button>
         </div>
+      </div>
+
+      {/* Faixa de Status Ao Vivo */}
+      <div className="px-4 py-2.5 border-b border-border bg-muted/30 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          {globalAiPaused ? (
+            <span className="inline-flex items-center gap-1.5 text-red-500 font-medium">
+              <AlertTriangle className="h-3.5 w-3.5" />
+              Freio Global de IA desligado na barra lateral — o agente está pausado em todos os canais.
+            </span>
+          ) : activeChannels.length > 0 ? (
+            <>
+              <span className="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-medium">
+                <Radio className="h-3.5 w-3.5" />
+                Atendendo ao vivo em:
+              </span>
+              {activeChannels.map((c) => (
+                <Badge key={c.key} variant="outline" className="text-[11px] border-emerald-500/40 text-emerald-700 dark:text-emerald-300 bg-emerald-500/10">
+                  {c.label}
+                </Badge>
+              ))}
+            </>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 text-amber-600 dark:text-amber-400 font-medium">
+              <AlertTriangle className="h-3.5 w-3.5" />
+              Nenhum canal está ligado ainda — ative o seu número principal em “Canais com IA”.
+            </span>
+          )}
+        </div>
+        <Button variant="ghost" size="sm" className="h-7 text-xs text-primary" onClick={() => setLocation("/ai-studio?tab=channels")}>
+          <Sparkles className="h-3.5 w-3.5 mr-1" /> Gerenciar canais
+        </Button>
       </div>
 
       {/* Config */}
       {showConfig && (
         <Card className="m-4 mb-0 bg-card border-border">
-          <CardHeader className="pb-3">
-            <CardTitle className="text-base">Configuração do agente</CardTitle>
-            <CardDescription>Modelo (OpenRouter, ex: <code>openai/gpt-4o-mini</code>, <code>anthropic/claude-3.5-sonnet</code>, <code>google/gemini-flash-1.5</code>), tom e criatividade.</CardDescription>
+          <CardHeader className="pb-3 flex flex-row items-start justify-between gap-3">
+            <div>
+              <CardTitle className="text-base">Configuração do Agente Principal (em produção)</CardTitle>
+              <CardDescription>
+                Alterações salvas aqui valem imediatamente para todos os canais ativos. Recomendado: <code>openai/gpt-4.1-mini</code> ou <code>google/gemini-2.5-flash</code> com temperatura <code>0.2</code>.
+              </CardDescription>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={resetDefaults.isPending}
+              onClick={() => {
+                if (confirm("Restaurar modelo, persona, regras e temperatura para o padrão de Triagem Curta?")) {
+                  resetDefaults.mutate();
+                }
+              }}
+            >
+              Restaurar padrão Triagem Curta
+            </Button>
           </CardHeader>
           <CardContent className="grid gap-3">
             <div className="grid grid-cols-2 gap-3">
@@ -194,11 +263,12 @@ export default function AgentSandbox() {
         </Card>
       )}
 
-      {/* Chat */}
+      {/* Chat de Simulação */}
       <div ref={scrollRef} className="flex-1 overflow-y-auto p-4 space-y-3">
         {messages.length === 0 && (
-          <div className="text-center text-sm text-muted-foreground mt-10">
-            Comece a conversa como se fosse um cliente. Ex: “oi, quero um carro até 80 mil” ou “tem Corolla automático?”
+          <div className="text-center text-sm text-muted-foreground mt-10 max-w-md mx-auto space-y-1.5">
+            <div className="text-xs font-medium uppercase tracking-wider text-muted-foreground/80">Simulador de teste (seguro — não envia mensagens a clientes)</div>
+            <div>Teste aqui o Agente Principal usando o estoque real. Ex.: “vi a T-Cross 2020 no anúncio” ou “quero um SUV até 90 mil”.</div>
           </div>
         )}
         {messages.map((m, i) => (

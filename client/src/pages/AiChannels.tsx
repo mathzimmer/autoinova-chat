@@ -26,19 +26,19 @@ export default function AiChannels() {
     <div className="p-6 max-w-3xl mx-auto">
       <div className="mb-1">
         <h1 className="text-2xl font-bold text-foreground flex items-center gap-2">
-          <Bot className="h-6 w-6 text-primary" /> IA automática por conexão
+          <Bot className="h-6 w-6 text-primary" /> Onde o Agente Principal atende
         </h1>
         <p className="text-sm text-muted-foreground mt-1 max-w-2xl">
-          Defina em quais conexões a IA responde <b>sozinha</b> nas conversas novas. Desligada (padrão), a IA
-          só entra quando um fluxo a chamar ou quando um atendente colocar a conversa em "IA".
+          Ligue <b>apenas no(s) número(s) principal(is)</b> que devem fazer triagem automática e distribuir leads.
+          Nos números dos vendedores em <b>Coexistência</b>, deixe <b>desligado</b> para o CRM apenas espelhar as conversas sem interromper.
         </p>
       </div>
 
       <div className="flex items-start gap-2 text-xs text-muted-foreground bg-muted/40 border border-border rounded-md p-3 my-4">
         <Info className="h-4 w-4 shrink-0 mt-0.5" />
         <span>
-          O botão global de IA (na barra lateral) continua funcionando como <b>freio de emergência</b>:
-          se ele estiver desligado, nenhuma IA responde, independente do que estiver marcado aqui.
+          Todos os canais ligados aqui usam o <b>mesmo Agente Principal</b> (editável na aba <b>Agente Principal</b>).
+          O botão global de IA na barra lateral funciona como <b>freio de emergência</b> para pausar tudo imediatamente.
         </span>
       </div>
 
@@ -56,8 +56,8 @@ export default function AiChannels() {
                   <span className="text-sm font-medium text-card-foreground truncate">{c.label}</span>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  <span className={`text-xs ${c.aiAuto ? "text-primary" : "text-muted-foreground"}`}>
-                    {c.aiAuto ? "IA automática" : "Só por fluxo/manual"}
+                  <span className={`text-xs ${c.aiAuto ? "text-emerald-600 dark:text-emerald-400 font-medium" : "text-muted-foreground"}`}>
+                    {c.aiAuto ? "Agente Principal ativo" : "Coexistência / Manual"}
                   </span>
                   <Switch
                     checked={c.aiAuto}

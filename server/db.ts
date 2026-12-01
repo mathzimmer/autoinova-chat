@@ -1975,6 +1975,7 @@ export function connectionKeyForConversation(conv: any): string | null {
   if (conv.channel === "evolution" && conv.instanceName) return `evolution:${conv.instanceName}`;
   if (conv.channel === "zernio" && conv.instanceName) return `zernio:${conv.instanceName}`;
   if (conv.channel === "whatsapp" && conv.instanceName) return `official:${conv.instanceName}`;
+  if (conv.channel === "whatsapp" && !conv.instanceName) return "matriz";
   if (conv.channel === "instagram" || conv.channel === "facebook") return `meta:${conv.channel}`;
   return null;
 }
@@ -2002,6 +2003,7 @@ export async function setConnectionConversationsAiActive(key: string, enabled: b
   if (type === "evolution") connWhere = and(eq(conversations.channel, "evolution" as any), eq(conversations.instanceName, rest));
   else if (type === "zernio") connWhere = and(eq(conversations.channel, "zernio" as any), eq(conversations.instanceName, rest));
   else if (type === "official") connWhere = and(eq(conversations.channel, "whatsapp" as any), eq(conversations.instanceName, rest));
+  else if (type === "matriz") connWhere = and(eq(conversations.channel, "whatsapp" as any), isNull(conversations.instanceName));
   else if (type === "meta") connWhere = eq(conversations.channel, rest as any); // instagram | facebook
   else return 0;
 

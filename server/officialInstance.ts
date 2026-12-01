@@ -365,7 +365,7 @@ export async function runOfficialAI(conversationId: number, customerMessage: str
     // a IA foi escolhida explicitamente (fluxo/atendente). Nunca mais "globalmente".
     const freshConv = await getConversationById(conversationId);
     const { isConnectionAiAllowed } = await import("./db");
-    if (!freshConv?.aiActive || freshConv.routingState === "human" || !(await isConnectionAiAllowed(freshConv))) return;
+    if (!freshConv?.aiActive || freshConv.routingState === "human" || freshConv.routingState === "handed_off" || !(await isConnectionAiAllowed(freshConv))) return;
 
     let flowAiOptions: { agentId?: number | null; flowInstruction?: string; onlyTools?: string[]; flowPrompt?: string } | undefined;
     let sessionCtx: any = {};
@@ -374,13 +374,22 @@ export async function runOfficialAI(conversationId: number, customerMessage: str
       const fs = await getActiveFlowSession(conversationId);
       if (fs) sessionCtx = (fs.context as any) || {};
     } catch { /* noop */ }
+
+    // ── AGENTE PRINCIPAL UNIFICADO (V2) ──
+    // Se não estamos dentro de um nó especial de fluxo (collectMode/discoveryMode),
+    // usa SEMPRE o Agente Principal único (agentV2) — elimina a duplicidade com ai.ts legado.
+    const isSpecialFlowNode = !!(sessionCtx.collectMode || (sessionCtx.discoveryMode && sessionCtx.discoveryPrompt));
+    if (!isSpecialFlowNode) {
+      const { respondAgentV2Generic } = await import("./agentV2Runtime");
+      await respondAgentV2Generic(conversationId, {
+        text: (body) => sendTextFromNumber(phoneNumberId, freshConv.phone, body),
+        image: (url, caption) => sendMediaFromNumber(phoneNumberId, freshConv.phone, url, "image", caption || undefined),
+      });
+      return;
+    }
+
     if (sessionCtx.nodeAgentId) {
       flowAiOptions = { agentId: sessionCtx.nodeAgentId, flowInstruction: sessionCtx.aiInstruction || undefined };
-    } else {
-      // FONTE ÚNICA: fixado → instância (phoneNumberId) → padrão
-      const { resolveAgentForConversation } = await import("./agentResolver");
-      const r = await resolveAgentForConversation({ agentId: (conv as any).agentId, instanceName: phoneNumberId, channel: "whatsapp" });
-      if (r.agentId) flowAiOptions = { agentId: r.agentId, flowInstruction: sessionCtx.aiInstruction || undefined };
     }
     if (sessionCtx.collectMode) {
       const only = Array.isArray(sessionCtx.collectTools) && sessionCtx.collectTools.length > 0 ? sessionCtx.collectTools : ["atualizar_lead"];
@@ -388,8 +397,6 @@ export async function runOfficialAI(conversationId: number, customerMessage: str
     } else if (sessionCtx.discoveryMode && sessionCtx.discoveryPrompt) {
       const only = Array.isArray(sessionCtx.nodeOnlyTools) && sessionCtx.nodeOnlyTools.length > 0 ? sessionCtx.nodeOnlyTools : undefined;
       flowAiOptions = { flowPrompt: sessionCtx.discoveryPrompt, onlyTools: only };
-    } else if (Array.isArray(sessionCtx.nodeOnlyTools) && sessionCtx.nodeOnlyTools.length > 0) {
-      flowAiOptions = { ...flowAiOptions, onlyTools: sessionCtx.nodeOnlyTools };
     }
 
     const recent = await listMessages(conversationId, 30);

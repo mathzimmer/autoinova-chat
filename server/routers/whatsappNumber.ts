@@ -41,13 +41,14 @@ export const whatsappNumberRouter = router({
       const { getWhatsappNumberById, updateWhatsappNumber } = await import("../whatsappMultiNumber");
       const rec: any = await getWhatsappNumberById(input.id);
       await updateWhatsappNumber(input.id, { mode: input.mode } as any);
-      // Ao ligar IA Triagem (agent_v2), garante que ai_auto da conexão também fique ON
-      // (evita a armadilha silenciosa do número receber mensagens com aiActive=false).
-      if (rec?.phoneNumberId && input.mode === "agent_v2") {
+      // Mantém 1 única verdade entre Conexões e Canais com IA:
+      // agent_v2 → liga ai_auto | normal → desliga ai_auto (coexistência pura).
+      if (rec?.phoneNumberId && (input.mode === "agent_v2" || input.mode === "normal")) {
         const { upsertSetting, setConnectionConversationsAiActive } = await import("../db");
         const key = `official:${rec.phoneNumberId}`;
-        await upsertSetting(`ai_auto:${key}`, "true", ctx.user?.id).catch(() => {});
-        await setConnectionConversationsAiActive(key, true).catch(() => {});
+        const enabled = input.mode === "agent_v2";
+        await upsertSetting(`ai_auto:${key}`, String(enabled), ctx.user?.id).catch(() => {});
+        await setConnectionConversationsAiActive(key, enabled).catch(() => {});
       }
       return { success: true, mode: input.mode };
     }),

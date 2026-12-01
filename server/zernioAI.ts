@@ -136,13 +136,20 @@ async function processZernioConversation(conversationId: number, customerMessage
       const fs = await getActiveFlowSession(conversationId);
       if (fs) sessionCtx = (fs.context as any) || {};
     } catch { /* noop */ }
+
+    // ── AGENTE PRINCIPAL UNIFICADO (V2) ──
+    const isSpecialFlowNode = !!(sessionCtx.collectMode || (sessionCtx.discoveryMode && sessionCtx.discoveryPrompt));
+    if (!isSpecialFlowNode) {
+      const { respondAgentV2Generic } = await import("./agentV2Runtime");
+      await respondAgentV2Generic(conversationId, {
+        text: (body) => zernioReply(zConvId, body, accountId),
+        image: (url, caption) => zernioSendMedia(zConvId, url, "image", accountId, caption),
+      });
+      return;
+    }
+
     if (sessionCtx.nodeAgentId) {
       flowAiOptions = { agentId: sessionCtx.nodeAgentId, flowInstruction: sessionCtx.aiInstruction || undefined };
-    } else {
-      // FONTE ÚNICA: fixado → instância → canal (zernio) → padrão
-      const { resolveAgentForConversation } = await import("./agentResolver");
-      const r = await resolveAgentForConversation({ agentId: (conv as any).agentId, instanceName: accountId, channel: "zernio" });
-      if (r.agentId) flowAiOptions = { agentId: r.agentId, flowInstruction: sessionCtx.aiInstruction || undefined };
     }
     // Nó "Coletar com IA": restringe ferramentas (só coleta, sem buscar veículo)
     if (sessionCtx.collectMode) {
@@ -152,8 +159,6 @@ async function processZernioConversation(conversationId: number, customerMessage
       // Nó "Apresentar com IA": prompt próprio (sem as 3 camadas globais) + tools de estoque
       const only = Array.isArray(sessionCtx.nodeOnlyTools) && sessionCtx.nodeOnlyTools.length > 0 ? sessionCtx.nodeOnlyTools : undefined;
       flowAiOptions = { flowPrompt: sessionCtx.discoveryPrompt, onlyTools: only };
-    } else if (Array.isArray(sessionCtx.nodeOnlyTools) && sessionCtx.nodeOnlyTools.length > 0) {
-      flowAiOptions = { ...flowAiOptions, onlyTools: sessionCtx.nodeOnlyTools };
     }
 
     // ── 3) IA ──

@@ -169,7 +169,16 @@ export default function EvolutionInstances() {
     onError: (e) => toast.error("Erro ao alterar recebimento: " + e.message),
   });
   const oModeMutation = trpc.whatsappNumber.setMode.useMutation({
-    onSuccess: (r) => { officialQuery.refetch(); toast.success(r.mode === "meta_agent" ? "Número marcado como Meta Agent (CRM só observa)" : "Número voltou ao modo normal (IA do CRM responde)"); },
+    onSuccess: (r) => {
+      officialQuery.refetch();
+      toast.success(
+        r.mode === "agent_v2"
+          ? "Agente Principal (IA) ativado neste número"
+          : r.mode === "meta_agent"
+            ? "Número marcado como Meta Agent (CRM só observa)"
+            : "IA desligada — número em modo Coexistência pura"
+      );
+    },
     onError: (e) => toast.error("Erro ao alterar modo: " + e.message),
   });
   const oRenameMutation = trpc.whatsappNumber.updateInstance.useMutation({
@@ -643,7 +652,7 @@ export default function EvolutionInstances() {
                         <Badge variant="outline" className="text-[10px] border-purple-500/40 text-purple-500">Meta Agent</Badge>
                       )}
                       {inst.mode === "agent_v2" && (
-                        <Badge variant="outline" className="text-[10px] border-blue-500/40 text-blue-600 bg-blue-500/10">IA Triagem (V2)</Badge>
+                        <Badge variant="outline" className="text-[10px] border-blue-500/40 text-blue-600 bg-blue-500/10">Agente Principal (IA)</Badge>
                       )}
                     </div>
                   </div>
@@ -687,10 +696,10 @@ export default function EvolutionInstances() {
                       size="sm" variant="outline"
                       className={inst.mode === "agent_v2" ? "border-blue-500/50 text-blue-600 bg-blue-500/5" : ""}
                       disabled={oModeMutation.isPending}
-                      title={inst.mode === "agent_v2" ? "Voltar para modo Coexistência/Normal" : "Ativar Agente de Triagem IA (V2) neste número"}
+                      title={inst.mode === "agent_v2" ? "Desligar IA e voltar para Coexistência pura" : "Ativar o Agente Principal (IA) neste número"}
                       onClick={() => oModeMutation.mutate({ id: inst.id, mode: inst.mode === "agent_v2" ? "normal" : "agent_v2" })}
                     >
-                      {inst.mode === "agent_v2" ? "Desligar IA V2" : "Usar IA Triagem"}
+                      {inst.mode === "agent_v2" ? "Desligar IA" : "Ativar Agente Principal"}
                     </Button>
                     <Button
                       size="sm" variant="outline" className="text-red-500 hover:text-red-600"

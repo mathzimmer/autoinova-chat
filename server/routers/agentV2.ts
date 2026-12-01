@@ -85,4 +85,12 @@ export const agentV2Router = router({
       await upsertSetting("agentv2_temperature", String(input.temperature), ctx.user.id);
       return { success: true };
     }),
+
+  resetDefaults: adminProcedure.mutation(async ({ ctx }) => {
+    await upsertSetting("agentv2_model", "", ctx.user.id);
+    await upsertSetting("agentv2_persona", "", ctx.user.id);
+    await upsertSetting("agentv2_rules", "", ctx.user.id);
+    await upsertSetting("agentv2_temperature", "", ctx.user.id);
+    return { success: true };
+  }),
 });

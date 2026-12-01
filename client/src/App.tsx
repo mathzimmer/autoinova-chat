@@ -92,7 +92,7 @@ function Router() {
         <AppLayout><AiStudioHub defaultTab="flows" /></AppLayout>
       </Route>
       <Route path={"/agents"}>
-        <AppLayout><AiStudioHub defaultTab="legacy_agents" /></AppLayout>
+        <AppLayout><AiStudioHub defaultTab="triage" /></AppLayout>
       </Route>
       <Route path={"/ai-audit"}>
         <AppLayout><AiStudioHub defaultTab="audit" /></AppLayout>

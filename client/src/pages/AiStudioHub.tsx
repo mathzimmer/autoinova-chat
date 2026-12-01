@@ -3,20 +3,18 @@ import { Bot, Sparkles, Sliders, GitBranch, BookOpen, Brain } from "lucide-react
 import AgentSandbox from "./AgentSandbox";
 import AiChannels from "./AiChannels";
 import StockAiSettings from "./StockAiSettings";
-import Agents from "./Agents";
 import Flows from "./Flows";
 import KnowledgeBase from "./KnowledgeBase";
 import AiAudit from "./AiAudit";
 
-type TabKey = "triage" | "channels" | "stock" | "knowledge" | "flows" | "legacy_agents" | "audit";
+type TabKey = "triage" | "channels" | "stock" | "knowledge" | "flows" | "audit";
 
 const TABS: { key: TabKey; label: string; icon: typeof Bot }[] = [
-  { key: "triage", label: "Agente de Triagem (IA)", icon: Bot },
+  { key: "triage", label: "Agente Principal", icon: Bot },
   { key: "channels", label: "Canais com IA", icon: Sparkles },
   { key: "stock", label: "Estoque para IA", icon: Sliders },
   { key: "knowledge", label: "Base de Conhecimento", icon: BookOpen },
   { key: "flows", label: "Fluxos", icon: GitBranch },
-  { key: "legacy_agents", label: "Agentes (Avançado)", icon: Bot },
   { key: "audit", label: "Auditoria", icon: Brain },
 ];
 
@@ -60,7 +58,6 @@ export default function AiStudioHub({ defaultTab = "triage" }: { defaultTab?: Ta
         {active === "stock" && <StockAiSettings />}
         {active === "knowledge" && <KnowledgeBase />}
         {active === "flows" && <Flows />}
-        {active === "legacy_agents" && <Agents />}
         {active === "audit" && <AiAudit />}
       </div>
     </div>

@@ -143,12 +143,19 @@ async function processEvolutionConversation(conversationId: number, customerMess
       const fs = await getActiveFlowSession(conversationId);
       if (fs) sessionCtx = (fs.context as any) || {};
     } catch { /* noop */ }
+    // ── AGENTE PRINCIPAL UNIFICADO (V2) ──
+    const isSpecialFlowNode = !!(sessionCtx.collectMode || (sessionCtx.discoveryMode && sessionCtx.discoveryPrompt));
+    if (!isSpecialFlowNode) {
+      const { respondAgentV2Generic } = await import("./agentV2Runtime");
+      await respondAgentV2Generic(conversationId, {
+        text: (body) => sender.text(body),
+        image: async (url, caption) => (sender.image ? sender.image(url, caption) : sender.text(caption ? `${caption}\n${url}` : url)),
+      });
+      return;
+    }
+
     if (sessionCtx.nodeAgentId) {
       flowAiOptions = { agentId: sessionCtx.nodeAgentId, flowInstruction: sessionCtx.aiInstruction || undefined };
-    } else {
-      const { resolveAgentForConversation } = await import("./agentResolver");
-      const r = await resolveAgentForConversation({ agentId: (conv as any).agentId, instanceName: conv.instanceName, channel: "evolution" });
-      if (r.agentId) flowAiOptions = { agentId: r.agentId, flowInstruction: sessionCtx.aiInstruction || undefined };
     }
     if (sessionCtx.collectMode) {
       const only = Array.isArray(sessionCtx.collectTools) && sessionCtx.collectTools.length > 0 ? sessionCtx.collectTools : ["atualizar_lead"];
@@ -156,8 +163,6 @@ async function processEvolutionConversation(conversationId: number, customerMess
     } else if (sessionCtx.discoveryMode && sessionCtx.discoveryPrompt) {
       const only = Array.isArray(sessionCtx.nodeOnlyTools) && sessionCtx.nodeOnlyTools.length > 0 ? sessionCtx.nodeOnlyTools : undefined;
       flowAiOptions = { flowPrompt: sessionCtx.discoveryPrompt, onlyTools: only };
-    } else if (Array.isArray(sessionCtx.nodeOnlyTools) && sessionCtx.nodeOnlyTools.length > 0) {
-      flowAiOptions = { ...flowAiOptions, onlyTools: sessionCtx.nodeOnlyTools };
     }
 
     const recent = await listMessages(conversationId, 30);
