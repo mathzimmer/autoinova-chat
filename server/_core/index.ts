@@ -164,6 +164,9 @@ async function startServer() {
   // Lembretes de conversa + mensagens agendadas (a cada 30s)
   startScheduler();
 
+  // Resumo Diário de Leads por Vendedor (envio automático às 17h BRT se habilitado)
+  import("../dailyLeadDigest").then((m) => m.startDailyDigestJob()).catch(() => {});
+
   // Lembrete de "sem resposta" nos fluxos (a cada 60s)
   setInterval(() => {
     import("../flowEngine").then(m => m.runFlowNoReplyCheck().catch(e => console.error("[FlowNoReply] erro:", e)));

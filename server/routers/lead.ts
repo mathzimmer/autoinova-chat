@@ -1,7 +1,7 @@
 // ── Lead Router (extraído de routers.ts no PR #10 — só move) ────────────────
 import { z } from "zod";
 import { and, desc, eq, gte, inArray, ne, or } from "drizzle-orm";
-import { protectedProcedure, router } from "../_core/trpc";
+import { protectedProcedure, adminProcedure, router } from "../_core/trpc";
 import {
   getDb, listLeads, getLeadByConversationId, upsertLead,
   getLeadSummaries, upsertLeadSummary, getConversationById,
@@ -370,13 +370,18 @@ export const leadRouter = router({
         for (const w of won) comprasPorLead.set(w.leadId, (comprasPorLead.get(w.leadId) || 0) + 1);
       } catch { /* opcional */ }
 
-      // Mapa accountId (instanceName cru do Zernio) → nome cadastrado (Deivid, etc.)
+      // Mapa accountId (Zernio) e phoneNumberId (Oficial Meta) → nome cadastrado legível
       let zernioNameByAccount = new Map<string, string>();
+      let officialNameByPnid = new Map<string, string>();
       try {
-        const { zernioInstances } = await import("../../drizzle/schema");
-        const zi = await db.select().from(zernioInstances);
-        zernioNameByAccount = new Map(zi.map(z => [z.accountId, z.displayName || z.phone || z.accountId]));
-      } catch { /* tabela pode não existir */ }
+        const { zernioInstances, whatsappNumbers } = await import("../../drizzle/schema");
+        const [zi, wn] = await Promise.all([
+          db.select().from(zernioInstances).catch(() => [] as any[]),
+          db.select().from(whatsappNumbers).catch(() => [] as any[]),
+        ]);
+        zernioNameByAccount = new Map(zi.map((z: any) => [z.accountId, z.displayName || z.phone || z.accountId]));
+        officialNameByPnid = new Map(wn.map((n: any) => [String(n.phoneNumberId), n.displayName || n.phoneDisplay || String(n.phoneNumberId)]));
+      } catch { /* opcional */ }
 
       const leadIds = allLeads.map(l => l.id);
       const summaries = await db.select().from(summariesTable).where(inArray(summariesTable.leadId, leadIds)).orderBy(desc(summariesTable.summaryDate));
@@ -494,10 +499,14 @@ export const leadRouter = router({
             contactPhoto: conv.contactPhoto,
             channel: conv.channel,
             instanceName: conv.instanceName,
-            // Rótulo amigável da instância (Zernio: accountId → nome cadastrado)
+            // Rótulo amigável da instância (Oficial Meta e Zernio: ID → nome cadastrado)
             instanceLabel: conv.channel === "zernio"
               ? (zernioNameByAccount.get(conv.instanceName || "") || "Recepção")
-              : (conv.instanceName || null),
+              : conv.channel === "whatsapp" && conv.instanceName
+                ? (officialNameByPnid.get(String(conv.instanceName)) || conv.instanceName)
+                : conv.channel === "instagram"
+                  ? "Instagram"
+                  : (conv.instanceName || null),
             source: conversationSourceValue(conv as any),
             status: conv.status,
             aiActive: conv.aiActive,
@@ -513,6 +522,8 @@ export const leadRouter = router({
             year: vehicle.year,
             price: vehicle.price,
             color: vehicle.color,
+            mileage: vehicle.mileage,
+            seller: vehicle.seller,
             imageUrl: vehicle.imageUrl,
             url: vehicle.url,
           } : null,
@@ -675,5 +686,45 @@ export const leadRouter = router({
         })();
       }
       return saved;
+    }),
+
+  // ─── Resumo Diário de Leads por Vendedor (tela CRM + envio WhatsApp 17h) ───
+  dailyDigest: protectedProcedure
+    .input(z.object({
+      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+      days: z.number().min(1).max(30).optional(),
+    }).optional())
+    .query(async ({ input, ctx }) => {
+      const { buildDailySellerDigest } = await import("../dailyLeadDigest");
+      const member = await currentTeamMember(ctx);
+      const onlyMemberId = member && member.cargo === "vendedor" ? member.id : null;
+      return buildDailySellerDigest({ date: input?.date, days: input?.days ?? 1, onlyMemberId });
+    }),
+
+  getDailyDigestConfig: adminProcedure.query(async () => {
+    const { getDailyDigestConfig } = await import("../dailyLeadDigest");
+    return getDailyDigestConfig();
+  }),
+
+  saveDailyDigestConfig: adminProcedure
+    .input(z.object({
+      enabled: z.boolean().optional(),
+      hour: z.string().regex(/^\d{2}:\d{2}$/).optional(),
+      phones: z.array(z.string()).optional(),
+      includeWeekends: z.boolean().optional(),
+    }))
+    .mutation(async ({ input, ctx }) => {
+      const { saveDailyDigestConfig } = await import("../dailyLeadDigest");
+      return saveDailyDigestConfig(input, ctx.user?.id);
+    }),
+
+  sendDailyDigestNow: adminProcedure
+    .input(z.object({
+      phone: z.string().optional(),
+      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    }).optional())
+    .mutation(async ({ input }) => {
+      const { sendDailyDigestNow } = await import("../dailyLeadDigest");
+      return sendDailyDigestNow({ phone: input?.phone, date: input?.date });
     }),
 });

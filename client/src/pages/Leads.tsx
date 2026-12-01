@@ -18,7 +18,7 @@ import {
   UserCheck, ExternalLink, Copy, MessageSquare, Pencil, ChevronDown,
   ChevronUp, MapPin, Calendar, ClipboardList, Search, X, Sparkles,
   Thermometer, LifeBuoy, ShieldAlert, Store, Clock, Filter,
-  Brain, Loader2, TrendingUp, AlertCircle, CheckCircle2, ArrowRight,
+  Brain, Loader2, TrendingUp, AlertCircle, CheckCircle2, ArrowRight, Check,
 } from "lucide-react";
 
 // ─── Helpers ──────────────────────────────────────────────────────
@@ -904,197 +904,149 @@ export default function Leads() {
                   </div>
                 </div>
 
-                {/* Expanded Panel */}
+                {/* Expanded Panel — layout limpo em 2 colunas */}
                 {isExpanded && (
-                  <CardContent className="pt-0 pb-4 px-4 border-t border-border">
-                    {/* Ações do lead */}
-                    <div className="flex flex-wrap gap-2 mt-3 mb-3 items-center">
-                      <GoToConversation lead={lead} />
-                      <Button size="sm" variant="outline" className="h-8 text-xs" onClick={(e) => { e.stopPropagation(); openEditDialog(lead); }}>
-                        <Pencil className="h-3.5 w-3.5 mr-1.5" /> Editar
-                      </Button>
-                      <Button size="sm" variant="outline" className="h-8 text-xs text-muted-foreground hover:text-red-600" onClick={(e) => { e.stopPropagation(); handleNotLead(lead); }}>
-                        Não é lead
-                      </Button>
-                    </div>
+                  <CardContent className="pt-3 pb-4 px-4 border-t border-border bg-card/60 space-y-3">
+                    {/* Barra única de ações + qualificação compacta */}
+                    <LeadActions
+                      lead={lead}
+                      onChanged={refetch}
+                      onEdit={() => openEditDialog(lead)}
+                      onNotLead={() => handleNotLead(lead)}
+                    />
 
-                    {/* Crédito + Vincular carro + Comentário */}
-                    <LeadActions lead={lead} onChanged={refetch} />
+                    {/* Grid 2 colunas: Esquerda = Ficha do negócio | Direita = Situação IA + Linha do Tempo */}
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                      {/* Coluna Esquerda: Ficha rápida do negócio */}
+                      <div className="lg:col-span-5 space-y-3">
+                        <div className="rounded-lg border border-border bg-background/60 p-3 space-y-2.5">
+                          <h3 className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">Ficha do Negócio</h3>
 
-                    {/* Linha do tempo do lead */}
-                    <LeadTimeline leadId={lead.id} />
+                          {/* Veículo vinculado ou interesse em texto */}
+                          {lead.linkedVehicle ? (
+                            <div className="p-2.5 rounded-md bg-primary/5 border border-primary/20">
+                              <div className="flex items-center justify-between gap-2">
+                                <p className="text-sm text-card-foreground font-semibold">
+                                  {lead.linkedVehicle.brand} {lead.linkedVehicle.model} {lead.linkedVehicle.year}
+                                </p>
+                                {lead.linkedVehicle.price && (
+                                  <span className="text-xs font-bold text-primary shrink-0">
+                                    R$ {lead.linkedVehicle.price.toLocaleString("pt-BR")}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-1 text-[11px] text-muted-foreground">
+                                {lead.linkedVehicle.color && <span>{lead.linkedVehicle.color}</span>}
+                                {(lead.linkedVehicle as any).mileage && <span>· {Number((lead.linkedVehicle as any).mileage).toLocaleString("pt-BR")} km</span>}
+                                {(lead.linkedVehicle as any).seller && <span className="text-primary/90 font-medium">· 🏪 {(lead.linkedVehicle as any).seller}</span>}
+                              </div>
+                              {lead.linkedVehicle.url && (
+                                <a href={lead.linkedVehicle.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-[11px] text-primary hover:underline mt-1">
+                                  <ExternalLink className="h-3 w-3" /> Ver anúncio
+                                </a>
+                              )}
+                            </div>
+                          ) : lead.vehicleInterest ? (
+                            <div className="flex items-center gap-2 text-sm">
+                              <Car className="h-3.5 w-3.5 text-primary shrink-0" />
+                              <span className="font-medium text-card-foreground">{lead.vehicleInterest}</span>
+                            </div>
+                          ) : null}
 
-
-                    {/* Lead Details Grid */}
-                    <div className="grid grid-cols-1 gap-4">
-                      {/* Left: Lead Info */}
-                      <div className="space-y-3">
-                        <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Dados do Lead</h3>
-                        <div className="space-y-2 text-sm">
-                          <div className="flex items-center gap-2">
-                            <Phone className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
-                            <span className="text-card-foreground">{displayPhone}</span>
-                          </div>
-                          {lead.city && (
+                          <div className="space-y-1.5 text-xs">
                             <div className="flex items-center gap-2">
-                              <MapPin className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
-                              <span className="text-card-foreground">{lead.city}</span>
+                              <Phone className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                              <span className="text-card-foreground font-medium">{displayPhone}</span>
+                              {lead.city && <span className="text-muted-foreground">· {lead.city}</span>}
                             </div>
-                          )}
-                          {lead.intention && (
-                            <div className="flex items-center gap-2">
-                              <Target className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
-                              <span className="text-card-foreground capitalize">{lead.intention}</span>
-                            </div>
-                          )}
-                          {lead.vehicleInterest && (
-                            <div className="flex items-center gap-2">
-                              <Car className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
-                              <span className="text-card-foreground">{lead.vehicleInterest}</span>
-                            </div>
-                          )}
-                          {lead.hasTrade && lead.tradeVehicle && (
-                            <div className="flex items-center gap-2">
-                              <ArrowLeftRight className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
-                              <span className="text-card-foreground">
-                                Troca: {lead.tradeVehicle} {lead.tradeYear || ""} {lead.tradeKm ? `(${lead.tradeKm} km)` : ""}
-                              </span>
-                            </div>
-                          )}
-                          {lead.paymentMethod && (
-                            <div className="flex items-center gap-2">
-                              <CreditCard className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
-                              <span className="text-card-foreground">
-                                {lead.paymentMethod}{lead.downPayment ? ` - Entrada: ${lead.downPayment}` : ""}
-                              </span>
-                            </div>
-                          )}
-                        </div>
-
-                        {/* Linked Vehicle */}
-                        {lead.linkedVehicle && (
-                          <div className="p-3 rounded-lg bg-primary/5 border border-primary/20">
-                            <div className="flex items-center gap-1.5 mb-1.5">
-                              <Car className="h-3.5 w-3.5 text-primary" />
-                              <span className="text-[10px] text-primary uppercase tracking-wider font-semibold">Veículo Vinculado</span>
-                            </div>
-                            <p className="text-sm text-card-foreground font-medium">
-                              {lead.linkedVehicle.brand} {lead.linkedVehicle.model}
-                            </p>
-                            <div className="flex items-center gap-2 mt-1 text-xs text-muted-foreground">
-                              <span>{lead.linkedVehicle.year}</span>
-                              {lead.linkedVehicle.color && <><span>·</span><span>{lead.linkedVehicle.color}</span></>}
-                              <span>·</span>
-                              <span className="text-primary font-semibold">
-                                R$ {lead.linkedVehicle.price?.toLocaleString("pt-BR")}
-                              </span>
-                            </div>
-                            {lead.linkedVehicle.url && (
-                              <a
-                                href={lead.linkedVehicle.url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="flex items-center gap-1 text-xs text-primary hover:underline mt-1.5"
-                              >
-                                <ExternalLink className="h-3 w-3" />
-                                Ver anúncio
-                              </a>
+                            {lead.hasTrade && lead.tradeVehicle && (
+                              <div className="flex items-center gap-2">
+                                <ArrowLeftRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                                <span className="text-card-foreground">
+                                  <b>Troca:</b> {[
+                                    lead.tradeVehicle,
+                                    lead.tradeYear && !String(lead.tradeVehicle).includes(String(lead.tradeYear)) ? lead.tradeYear : "",
+                                    lead.tradeKm ? `${lead.tradeKm} km` : "",
+                                  ].filter(Boolean).join(" · ")}
+                                </span>
+                              </div>
+                            )}
+                            {lead.paymentMethod && (
+                              <div className="flex items-center gap-2">
+                                <CreditCard className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                                <span className="text-card-foreground">
+                                  <b>Pagamento:</b> {lead.paymentMethod}{lead.downPayment ? ` · Entrada: ${lead.downPayment}` : ""}
+                                </span>
+                              </div>
+                            )}
+                            {(lead as any).creditApproved === "sim" && (
+                              <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-400">
+                                <Check className="h-3.5 w-3.5 shrink-0" />
+                                <span>
+                                  <b>Crédito aprovado</b>{(lead as any).creditAmount ? `: ${(lead as any).creditAmount}` : ""}{(lead as any).creditBank ? ` (${(lead as any).creditBank})` : ""}
+                                </span>
+                              </div>
+                            )}
+                            {(lead as any).creditApproved === "nao" && (
+                              <div className="flex items-center gap-2 text-red-600">
+                                <X className="h-3.5 w-3.5 shrink-0" />
+                                <span>Sem crédito aprovado</span>
+                              </div>
                             )}
                           </div>
-                        )}
+                        </div>
 
                         {/* Seller Assignment */}
                         {lead.sellerAssignment && (
-                          <div className="p-3 rounded-lg bg-violet-500/5 border border-violet-500/20">
-                            <div className="flex items-center gap-1.5 mb-1.5">
-                              <Store className="h-3.5 w-3.5 text-violet-400" />
-                              <span className="text-[10px] text-violet-400 uppercase tracking-wider font-semibold">Vendedor Atribuído</span>
-                            </div>
-                            <p className="text-sm text-card-foreground font-medium">{lead.sellerAssignment.sellerName}</p>
-                            <div className="flex flex-col gap-1 mt-1 text-xs text-muted-foreground">
-                              <span className="flex items-center gap-1">
-                                <Phone className="h-3 w-3" />
-                                {lead.sellerAssignment.sellerPhone}
+                          <div className="p-2.5 rounded-lg bg-violet-500/5 border border-violet-500/20 text-xs space-y-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[10px] text-violet-500 uppercase tracking-wider font-semibold flex items-center gap-1">
+                                <Store className="h-3 w-3" /> Vendedor Atribuído
                               </span>
-                              <span className="flex items-center gap-1">
-                                <Store className="h-3 w-3" />
-                                {lead.sellerAssignment.storeLocation}
-                              </span>
-                              {lead.sellerAssignment.assignedAt && (
-                                <span className="flex items-center gap-1">
-                                  <Clock className="h-3 w-3" />
-                                  Atribuído em: {formatTimestamp(lead.sellerAssignment.assignedAt)}
-                                </span>
-                              )}
-                              {lead.sellerAssignment.contactedAt && (
-                                <span className="flex items-center gap-1 text-green-400">
-                                  <UserCheck className="h-3 w-3" />
-                                  Contatado em: {formatTimestamp(lead.sellerAssignment.contactedAt)}
-                                </span>
-                              )}
-                              <Badge variant="outline" className={`text-[10px] w-fit mt-0.5 ${
-                                lead.sellerAssignment.status === "completed" ? "border-green-500/30 text-green-400" :
-                                lead.sellerAssignment.status === "contacted" ? "border-blue-500/30 text-blue-400" :
-                                lead.sellerAssignment.status === "expired" ? "border-red-500/30 text-red-400" :
-                                "border-yellow-500/30 text-yellow-400"
+                              <Badge variant="outline" className={`text-[10px] ${
+                                lead.sellerAssignment.status === "completed" ? "border-green-500/30 text-green-500" :
+                                lead.sellerAssignment.status === "contacted" ? "border-blue-500/30 text-blue-500" :
+                                lead.sellerAssignment.status === "expired" ? "border-red-500/30 text-red-500" :
+                                "border-yellow-500/30 text-yellow-600"
                               }`}>
                                 {lead.sellerAssignment.status === "completed" ? "Concluído" :
                                  lead.sellerAssignment.status === "contacted" ? "Contatado" :
                                  lead.sellerAssignment.status === "expired" ? "Expirado" : "Pendente"}
                               </Badge>
                             </div>
+                            <p className="font-medium text-card-foreground">{lead.sellerAssignment.sellerName} · <span className="text-muted-foreground font-normal">{lead.sellerAssignment.storeLocation}</span></p>
                           </div>
                         )}
 
                         {/* Rescue Info */}
                         {lead.rescueInfo && (
-                          <div className="p-3 rounded-lg bg-amber-500/5 border border-amber-500/20">
-                            <div className="flex items-center gap-1.5 mb-1.5">
-                              <LifeBuoy className="h-3.5 w-3.5 text-amber-400" />
-                              <span className="text-[10px] text-amber-400 uppercase tracking-wider font-semibold">Resgate de Lead</span>
-                            </div>
-                            <div className="flex items-center gap-3 text-sm">
-                              <span className="text-card-foreground font-medium">
-                                {lead.rescueInfo.totalAttempts} tentativa{lead.rescueInfo.totalAttempts !== 1 ? "s" : ""}
+                          <div className="p-2.5 rounded-lg bg-amber-500/5 border border-amber-500/20 text-xs">
+                            <div className="flex items-center justify-between">
+                              <span className="text-[10px] text-amber-600 uppercase tracking-wider font-semibold flex items-center gap-1">
+                                <LifeBuoy className="h-3 w-3" /> Resgate ({lead.rescueInfo.totalAttempts}x)
                               </span>
-                              <Badge variant="outline" className={`text-[10px] ${
-                                lead.rescueInfo.responded
-                                  ? "border-green-500/30 text-green-400"
-                                  : "border-amber-500/30 text-amber-400"
-                              }`}>
+                              <Badge variant="outline" className={`text-[10px] ${lead.rescueInfo.responded ? "border-green-500/30 text-green-600" : "border-amber-500/30 text-amber-600"}`}>
                                 {lead.rescueInfo.responded ? "Respondeu" : "Sem resposta"}
                               </Badge>
-                            </div>
-                            <div className="mt-2 space-y-1">
-                              {lead.rescueInfo.attempts.map((a, i) => (
-                                <div key={i} className="flex items-center gap-2 text-xs text-muted-foreground">
-                                  <span className="font-mono text-[10px] bg-muted px-1 rounded">#{a.attemptNumber}</span>
-                                  <Clock className="h-3 w-3" />
-                                  <span>{a.sentAt ? formatTimestamp(a.sentAt) : "—"}</span>
-                                  {a.respondedAt && (
-                                    <span className="text-green-400 flex items-center gap-1">
-                                      <ShieldAlert className="h-3 w-3" />
-                                      Resp: {formatTimestamp(a.respondedAt)}
-                                    </span>
-                                  )}
-                                </div>
-                              ))}
                             </div>
                           </div>
                         )}
 
-                        {/* Notes */}
                         {lead.notes && (
-                          <div className="p-3 rounded-lg bg-muted/50 border border-border">
-                            <div className="flex items-center gap-1.5 mb-1.5">
-                              <FileText className="h-3.5 w-3.5 text-muted-foreground" />
-                              <span className="text-[10px] text-muted-foreground uppercase tracking-wider font-semibold">Notas</span>
+                          <div className="p-2.5 rounded-lg bg-muted/40 border border-border">
+                            <div className="flex items-center gap-1.5 mb-1">
+                              <FileText className="h-3 w-3 text-muted-foreground" />
+                              <span className="text-[10px] text-muted-foreground uppercase tracking-wider font-semibold">Resumo da Triagem</span>
                             </div>
                             <p className="text-xs text-card-foreground leading-relaxed whitespace-pre-wrap">{lead.notes}</p>
                           </div>
                         )}
                       </div>
 
+                      {/* Coluna Direita: Situação atual (IA única) + Linha do Tempo limpa */}
+                      <div className="lg:col-span-7">
+                        <LeadTimeline leadId={lead.id} />
+                      </div>
                     </div>
                   </CardContent>
                 )}
@@ -1399,9 +1351,19 @@ function GoToConversation({ lead, compact }: { lead: any; compact?: boolean }) {
   );
 }
 
-// ─── Ações do lead: comentário, crédito, vincular carro ───────────────────────
+// ─── Barra compacta de ações + qualificação em 1 linha ────────────────────────
 const BANKS = ["Santander", "BV", "Pan", "Sicredi", "C6", "Itaú", "Bradesco", "Safra", "Cresol", "Sicoob", "Outro"];
-function LeadActions({ lead, onChanged }: { lead: any; onChanged: () => void }) {
+function LeadActions({
+  lead,
+  onChanged,
+  onEdit,
+  onNotLead,
+}: {
+  lead: any;
+  onChanged: () => void;
+  onEdit: () => void;
+  onNotLead: () => void;
+}) {
   const [tab, setTab] = useState<null | "comment" | "credit" | "vehicle">(null);
   const [comment, setComment] = useState("");
   const [credApproved, setCredApproved] = useState<"sim" | "nao" | null>(lead.creditApproved || null);
@@ -1409,115 +1371,120 @@ function LeadActions({ lead, onChanged }: { lead: any; onChanged: () => void }) 
   const [conditions, setConditions] = useState(lead.creditConditions || "");
   const [bank, setBank] = useState(lead.creditBank || "");
   const [vSearch, setVSearch] = useState("");
-  const addNote = trpc.activity.addNote.useMutation({ onSuccess: () => { toast.success("Comentário adicionado"); setComment(""); setTab(null); onChanged(); }, onError: (e: any) => toast.error(e.message) });
+  const addNote = trpc.activity.addNote.useMutation({ onSuccess: () => { toast.success("Anotação adicionada"); setComment(""); setTab(null); onChanged(); }, onError: (e: any) => toast.error(e.message) });
   const setCredit = trpc.lead.setCredit.useMutation({ onSuccess: () => { toast.success("Crédito atualizado"); onChanged(); }, onError: (e: any) => toast.error(e.message) });
-  const setQuality = trpc.lead.setQuality.useMutation({ onSuccess: () => { toast.success("Qualidade do lead atualizada — a Meta vai aprender com isso"); onChanged(); }, onError: (e: any) => toast.error(e.message) });
+  const setQuality = trpc.lead.setQuality.useMutation({ onSuccess: () => { toast.success("Qualidade atualizada"); onChanged(); }, onError: (e: any) => toast.error(e.message) });
   const linkVehicle = trpc.lead.linkVehicle.useMutation({ onSuccess: () => { toast.success("Veículo vinculado"); setTab(null); onChanged(); }, onError: (e: any) => toast.error(e.message) });
   const { data: vehicles } = trpc.vehicle.list.useQuery(undefined, { enabled: tab === "vehicle" });
   const vList = (vehicles || []).filter((v: any) => v.available && `${v.brand} ${v.model} ${v.year}`.toLowerCase().includes(vSearch.toLowerCase())).slice(0, 30);
   const inputCls = "w-full h-8 px-2 text-sm rounded border border-border bg-background";
 
   return (
-    <div className="space-y-2 mb-3">
-      <div className="flex flex-wrap gap-2 items-center">
-        <Button size="sm" variant="outline" className="h-8 text-xs" onClick={() => setTab(tab === "comment" ? null : "comment")}>💬 Comentário</Button>
-        <Button size="sm" variant="outline" className="h-8 text-xs" onClick={() => setTab(tab === "credit" ? null : "credit")}>💳 Crédito</Button>
-        <Button size="sm" variant="outline" className="h-8 text-xs" onClick={() => setTab(tab === "vehicle" ? null : "vehicle")}>🚗 Vincular carro</Button>
-        {lead.creditApproved === "sim" && <span className="text-[11px] text-green-600 self-center">✓ Crédito aprovado{lead.creditAmount ? `: ${lead.creditAmount}` : ""}{lead.creditBank ? ` (${lead.creditBank})` : ""}</span>}
-        {lead.creditApproved === "nao" && <span className="text-[11px] text-red-600 self-center">✗ Sem crédito</span>}
+    <div className="space-y-2">
+      {/* Linha 1: Ações principais em 1 barra limpa */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <GoToConversation lead={lead} />
+          <Button size="sm" variant="outline" className="h-8 text-xs" onClick={(e) => { e.stopPropagation(); onEdit(); }}>
+            <Pencil className="h-3.5 w-3.5 mr-1" /> Editar
+          </Button>
+          <Button size="sm" variant={tab === "vehicle" ? "secondary" : "outline"} className="h-8 text-xs" onClick={() => setTab(tab === "vehicle" ? null : "vehicle")}>
+            🚗 Vincular carro
+          </Button>
+          <Button size="sm" variant={tab === "comment" ? "secondary" : "outline"} className="h-8 text-xs" onClick={() => setTab(tab === "comment" ? null : "comment")}>
+            📝 Anotação
+          </Button>
+          <Button size="sm" variant={tab === "credit" ? "secondary" : "outline"} className="h-8 text-xs" onClick={() => setTab(tab === "credit" ? null : "credit")}>
+            💳 Crédito
+          </Button>
+        </div>
+        <Button size="sm" variant="ghost" className="h-7 text-[11px] text-muted-foreground hover:text-red-600" onClick={(e) => { e.stopPropagation(); onNotLead(); }}>
+          Não é lead
+        </Button>
       </div>
 
-      {/* ── QUALIDADE DO LEAD (só o vendedor decide) ───────────────────────── */}
-      <div className="border border-border rounded-lg p-3 space-y-2.5 bg-muted/20">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Qualidade do lead</span>
-          <span className={`text-xs font-bold px-2 py-0.5 rounded ${
-            (lead.qualityScore ?? 0) >= 70 ? "bg-green-500/15 text-green-700"
-            : (lead.qualityScore ?? 0) >= 40 ? "bg-yellow-500/15 text-yellow-700"
-            : "bg-muted text-muted-foreground"
-          }`} title="Pontuação calculada: crédito, visita, troca, etapa e engajamento">
-            {lead.qualityScore ?? 0} pts
-          </span>
-        </div>
-
-        {/* Classificação — quem marca é o vendedor */}
-        <div className="flex flex-wrap gap-2 items-center">
-          <span className="text-[11px] text-muted-foreground w-20">Classificação</span>
+      {/* Linha 2: Faixa compacta de qualificação (chips inline — sem caixote gigante) */}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 px-3 py-2 rounded-lg border border-border bg-muted/20 text-xs">
+        <div className="flex items-center gap-1.5">
+          <span className="text-[11px] text-muted-foreground">Qualidade:</span>
           <button
-            onClick={() => setQuality.mutate({ leadId: lead.id, quality: "alta" })}
-            className={`px-3 py-1 rounded text-xs font-medium ${lead.quality === "alta" ? "bg-green-600 text-white" : "bg-green-500/10 text-green-700 hover:bg-green-500/20"}`}
-            title="Cliente com real potencial de compra"
-          >🟢 Alta</button>
+            onClick={() => setQuality.mutate({ leadId: lead.id, quality: lead.quality === "alta" ? "limpar" : "alta" })}
+            className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${lead.quality === "alta" ? "bg-green-600 text-white" : "bg-green-500/10 text-green-700 hover:bg-green-500/20"}`}
+          >Alta</button>
           <button
-            onClick={() => setQuality.mutate({ leadId: lead.id, quality: "baixa" })}
-            className={`px-3 py-1 rounded text-xs font-medium ${lead.quality === "baixa" ? "bg-yellow-500 text-white" : "bg-yellow-500/10 text-yellow-700 hover:bg-yellow-500/20"}`}
-            title="Pouco potencial — não buscar mais clientes assim"
-          >🟡 Baixa</button>
-          {lead.quality && (
-            <button onClick={() => setQuality.mutate({ leadId: lead.id, quality: "limpar" })} className="text-[11px] text-muted-foreground underline hover:text-red-600">limpar</button>
-          )}
+            onClick={() => setQuality.mutate({ leadId: lead.id, quality: lead.quality === "baixa" ? "limpar" : "baixa" })}
+            className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${lead.quality === "baixa" ? "bg-amber-500 text-white" : "bg-amber-500/10 text-amber-700 hover:bg-amber-500/20"}`}
+          >Baixa</button>
         </div>
 
-        {/* Visita à loja */}
-        <div className="flex flex-wrap gap-2 items-center">
-          <span className="text-[11px] text-muted-foreground w-20">Visita</span>
-          <label className="flex items-center gap-1.5 text-xs cursor-pointer">
-            <input type="checkbox" className="h-3.5 w-3.5" checked={!!lead.visitedStore}
-              onChange={(e) => setQuality.mutate({ leadId: lead.id, quality: lead.quality || "limpar", visitedStore: e.target.checked })} />
-            🏪 Visitou a loja
-          </label>
+        <label className="flex items-center gap-1.5 text-[11px] cursor-pointer select-none">
+          <input
+            type="checkbox"
+            className="h-3.5 w-3.5 accent-primary"
+            checked={!!lead.visitedStore}
+            onChange={(e) => setQuality.mutate({ leadId: lead.id, quality: lead.quality || "limpar", visitedStore: e.target.checked })}
+          />
+          <span>🏪 Visitou loja</span>
+        </label>
+
+        <div className="flex items-center gap-1.5">
+          <span className="text-[11px] text-muted-foreground">Crédito:</span>
+          <button
+            onClick={() => { setCredApproved("sim"); setTab(tab === "credit" ? null : "credit"); }}
+            className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${lead.creditApproved === "sim" ? "bg-green-600 text-white" : "bg-green-500/10 text-green-700 hover:bg-green-500/20"}`}
+          >✓ Sim</button>
+          <button
+            onClick={() => {
+              if (lead.creditApproved === "nao") setCredit.mutate({ leadId: lead.id, approved: "limpar" });
+              else { setCredApproved("nao"); setCredit.mutate({ leadId: lead.id, approved: "nao" }); }
+            }}
+            className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${lead.creditApproved === "nao" ? "bg-red-600 text-white" : "bg-red-500/10 text-red-700 hover:bg-red-500/20"}`}
+          >✗ Não</button>
         </div>
 
-        {/* Crédito */}
-        <div className="flex flex-wrap gap-2 items-center">
-          <span className="text-[11px] text-muted-foreground w-20">Crédito</span>
-          <button onClick={() => { setCredApproved("sim"); setTab(tab === "credit" ? null : "credit"); }}
-            className={`px-3 py-1 rounded text-xs font-medium ${lead.creditApproved === "sim" ? "bg-green-600 text-white" : "bg-green-500/10 text-green-700 hover:bg-green-500/20"}`}>✓ Com crédito</button>
-          <button onClick={() => { setCredApproved("nao"); setCredit.mutate({ leadId: lead.id, approved: "nao" }); }}
-            className={`px-3 py-1 rounded text-xs font-medium ${lead.creditApproved === "nao" ? "bg-red-600 text-white" : "bg-red-500/10 text-red-700 hover:bg-red-500/20"}`}>✗ Sem crédito</button>
-          {lead.creditApproved && (
-            <button onClick={() => setCredit.mutate({ leadId: lead.id, approved: "limpar" })} className="text-[11px] text-muted-foreground underline hover:text-red-600">limpar</button>
-          )}
-          {lead.creditApproved === "sim" && (
-            <span className="text-[11px] text-green-700">{lead.creditAmount || ""}{lead.creditBank ? ` · ${lead.creditBank}` : ""}</span>
-          )}
-        </div>
+        <span className={`ml-auto text-[11px] font-semibold px-2 py-0.5 rounded ${
+          (lead.qualityScore ?? 0) >= 70 ? "bg-green-500/15 text-green-700"
+          : (lead.qualityScore ?? 0) >= 40 ? "bg-yellow-500/15 text-yellow-700"
+          : "bg-muted text-muted-foreground"
+        }`} title="Pontuação automática do lead (0–100)">
+          {lead.qualityScore ?? 0} pts
+        </span>
       </div>
 
       {tab === "comment" && (
-        <div className="space-y-1">
-          <Textarea value={comment} onChange={(e) => setComment(e.target.value)} rows={2} placeholder="Comentário (entra na linha do tempo e no contexto da IA)" className="text-sm" />
-          <Button size="sm" className="h-7 text-xs" disabled={!comment.trim() || addNote.isPending} onClick={() => addNote.mutate({ conversationId: lead.conversationId, note: comment.trim() })}>Adicionar</Button>
+        <div className="flex items-start gap-2 border border-border rounded-md p-2 bg-background">
+          <Textarea value={comment} onChange={(e) => setComment(e.target.value)} rows={2} placeholder="Escreva uma anotação interna sobre o atendimento..." className="text-xs flex-1" />
+          <Button size="sm" className="h-8 text-xs shrink-0" disabled={!comment.trim() || addNote.isPending} onClick={() => addNote.mutate({ conversationId: lead.conversationId, note: comment.trim() })}>Salvar</Button>
         </div>
       )}
 
       {tab === "credit" && (
-        <div className="space-y-2 border border-border rounded-md p-2">
+        <div className="space-y-2 border border-border rounded-md p-2.5 bg-background">
           <div className="flex flex-wrap gap-2 items-center">
-            <button onClick={() => { setCredApproved("sim"); }} className={`px-3 py-1 rounded text-xs font-medium ${credApproved === "sim" ? "bg-green-600 text-white" : "bg-green-500/10 text-green-700"}`}>Com crédito</button>
-            <button onClick={() => { setCredApproved("nao"); setCredit.mutate({ leadId: lead.id, approved: "nao" }); }} className={`px-3 py-1 rounded text-xs font-medium ${credApproved === "nao" ? "bg-red-600 text-white" : "bg-red-500/10 text-red-700"}`}>Sem crédito</button>
+            <button onClick={() => setCredApproved("sim")} className={`px-2.5 py-1 rounded text-xs font-medium ${credApproved === "sim" ? "bg-green-600 text-white" : "bg-green-500/10 text-green-700"}`}>Com crédito</button>
+            <button onClick={() => { setCredApproved("nao"); setCredit.mutate({ leadId: lead.id, approved: "nao" }); }} className={`px-2.5 py-1 rounded text-xs font-medium ${credApproved === "nao" ? "bg-red-600 text-white" : "bg-red-500/10 text-red-700"}`}>Sem crédito</button>
             {(lead.creditApproved || credApproved) && (
-              <button onClick={() => { setCredApproved(null); setAmount(""); setConditions(""); setBank(""); setCredit.mutate({ leadId: lead.id, approved: "limpar" }); }} className="px-2 py-1 rounded text-[11px] text-muted-foreground hover:text-red-600 underline">Limpar / removi por engano</button>
+              <button onClick={() => { setCredApproved(null); setAmount(""); setConditions(""); setBank(""); setCredit.mutate({ leadId: lead.id, approved: "limpar" }); }} className="px-2 py-1 rounded text-[11px] text-muted-foreground hover:text-red-600 underline">Limpar</button>
             )}
           </div>
           {credApproved === "sim" && (
-            <div className="space-y-2">
-              <input value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="Valor liberado (ex: R$ 45.000)" className={inputCls} />
-              <input value={conditions} onChange={(e) => setConditions(e.target.value)} placeholder="Condições de parcela (ex: 48x de R$ 1.200)" className={inputCls} />
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <input value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="Valor (ex: R$ 45.000)" className={inputCls} />
+              <input value={conditions} onChange={(e) => setConditions(e.target.value)} placeholder="Parcelas (ex: 48x 1.200)" className={inputCls} />
               <select value={bank} onChange={(e) => setBank(e.target.value)} className={inputCls}>
                 <option value="">Banco…</option>
                 {BANKS.map((b) => <option key={b} value={b}>{b}</option>)}
               </select>
-              <Button size="sm" className="h-7 text-xs" disabled={setCredit.isPending} onClick={() => setCredit.mutate({ leadId: lead.id, approved: "sim", amount: amount || undefined, conditions: conditions || undefined, bank: bank || undefined })}>Salvar crédito</Button>
+              <Button size="sm" className="h-7 text-xs sm:col-span-3 w-fit" disabled={setCredit.isPending} onClick={() => setCredit.mutate({ leadId: lead.id, approved: "sim", amount: amount || undefined, conditions: conditions || undefined, bank: bank || undefined })}>Salvar crédito</Button>
             </div>
           )}
         </div>
       )}
 
       {tab === "vehicle" && (
-        <div className="space-y-2 border border-border rounded-md p-2">
+        <div className="space-y-2 border border-border rounded-md p-2.5 bg-background">
           <input value={vSearch} onChange={(e) => setVSearch(e.target.value)} placeholder="Buscar veículo no estoque…" className={inputCls} />
-          <div className="max-h-48 overflow-y-auto space-y-1">
+          <div className="max-h-44 overflow-y-auto space-y-1">
             {vList.map((v: any) => (
               <button key={v.id} onClick={() => linkVehicle.mutate({ leadId: lead.id, vehicleId: v.id })} className="w-full flex items-center gap-2 p-1.5 rounded hover:bg-accent text-left text-xs">
                 {v.imageUrl && <img src={v.imageUrl} className="w-8 h-8 rounded object-cover" alt="" />}
@@ -1527,68 +1494,129 @@ function LeadActions({ lead, onChanged }: { lead: any; onChanged: () => void }) 
             ))}
             {vList.length === 0 && <div className="text-[11px] text-muted-foreground text-center py-2">Nenhum veículo</div>}
           </div>
-          {lead.linkedVehicle && <button onClick={() => linkVehicle.mutate({ leadId: lead.id, vehicleId: null })} className="text-[11px] text-red-600">Desvincular veículo atual</button>}
+          {lead.linkedVehicle && <button onClick={() => linkVehicle.mutate({ leadId: lead.id, vehicleId: null })} className="text-[11px] text-red-600 underline">Desvincular veículo atual</button>}
         </div>
       )}
     </div>
   );
 }
 
-// ─── Linha do tempo do lead (unificada, todos os números) ────────────────────
+// ─── Situação atual (IA única) + Linha do tempo limpa ─────────────────────────
 function fmtTimelineDate(d: any) {
-  try { return new Date(d).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", timeZone: "UTC" }); } catch { return ""; }
+  try { return new Date(d).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", timeZone: "America/Sao_Paulo" }); } catch { return ""; }
 }
 function LeadTimeline({ leadId }: { leadId: number }) {
   const { data: events, isLoading } = trpc.activity.timelineByLead.useQuery({ leadId }, { enabled: !!leadId });
+  const [showOlderAi, setShowOlderAi] = useState(false);
+
   const meta: Record<string, { label: string; icon: string; color: string }> = {
-    lead_criado:       { label: "Lead criado", icon: "✨", color: "text-emerald-600" },
-    lead_reativado:    { label: "Lead reativado", icon: "🔄", color: "text-blue-600" },
-    etapa_funil:       { label: "Avançou etapa", icon: "📈", color: "text-violet-600" },
-    negocio_fechado:   { label: "Negócio fechado", icon: "🏆", color: "text-green-600" },
-    lead_transferido:  { label: "Transferido ao vendedor", icon: "📤", color: "text-orange-600" },
-    nota:              { label: "Nota", icon: "📝", color: "text-slate-600" },
-    ia_comentario:     { label: "IA analisou", icon: "🤖", color: "text-fuchsia-600" },
-    nao_e_lead:        { label: "Marcado: não é lead", icon: "🚫", color: "text-red-600" },
-    credito:           { label: "Crédito", icon: "💳", color: "text-emerald-600" },
-    veiculo_vinculado: { label: "Veículo vinculado", icon: "🚗", color: "text-blue-600" },
-    atribuido_atendente: { label: "Atribuído a atendente", icon: "👤", color: "text-slate-600" },
+    lead_criado:         { label: "Lead criado", icon: "✨", color: "text-emerald-600" },
+    lead_reativado:      { label: "Lead reativado", icon: "🔄", color: "text-blue-600" },
+    etapa_funil:         { label: "Avançou etapa", icon: "📈", color: "text-violet-600" },
+    negocio_fechado:     { label: "Negócio fechado", icon: "🏆", color: "text-green-600" },
+    lead_transferido:    { label: "Transferido", icon: "📤", color: "text-orange-600" },
+    nota:                { label: "Anotação", icon: "📝", color: "text-amber-700 dark:text-amber-400" },
+    ia_comentario:       { label: "Análise IA", icon: "🤖", color: "text-fuchsia-600" },
+    nao_e_lead:          { label: "Marcado: não é lead", icon: "🚫", color: "text-red-600" },
+    credito:             { label: "Crédito", icon: "💳", color: "text-emerald-600" },
+    veiculo_vinculado:   { label: "Veículo vinculado", icon: "🚗", color: "text-blue-600" },
+    atribuido_atendente: { label: "Atribuído", icon: "👤", color: "text-slate-600" },
   };
-  if (isLoading) return <div className="mt-4 text-xs text-muted-foreground">Carregando linha do tempo…</div>;
-  if (!events || events.length === 0) return null;
+
+  if (isLoading) return <div className="text-xs text-muted-foreground py-2">Carregando histórico…</div>;
+  if (!events || events.length === 0) {
+    return (
+      <div className="rounded-lg border border-border bg-background/60 p-3 text-xs text-muted-foreground">
+        Nenhuma movimentação registrada ainda.
+      </div>
+    );
+  }
+
+  const aiEvents = (events as any[]).filter((e) => e.action === "ia_comentario");
+  const latestAi = aiEvents[0] || null;
+  const olderAi = aiEvents.slice(1);
+  const humanEvents = (events as any[]).filter((e) => e.action !== "ia_comentario");
+
   return (
-    <div className="mt-4 border-t border-border pt-3">
-      <p className="text-xs font-semibold text-muted-foreground uppercase mb-2 flex items-center gap-1.5">🕑 Linha do tempo</p>
-      <ol className="space-y-2">
-        {events.map((ev: any) => {
-          const m = meta[ev.action] || { label: ev.action, icon: "•", color: "text-muted-foreground" };
-          const d = ev.details || {};
-          let extra = "";
-          if (ev.action === "etapa_funil") extra = `${d.de || ""} → ${d.para || ""}`;
-          else if (ev.action === "ia_comentario") extra = d.resumo || "";
-          else if (ev.action === "nao_e_lead") extra = d.motivo || "";
-          else if (ev.action === "lead_criado") extra = `${d.origem === "anuncio" ? "via anúncio" : "orgânico"}${d.instancia ? ` · ${d.instancia}` : ""}`;
-          else if (ev.action === "lead_transferido") extra = `→ ${d.para || ""}${d.por ? ` (por ${d.por})` : ""}`;
-          else if (ev.action === "lead_reativado") extra = `estava: ${d.de || ""}`;
-          else if (ev.action === "credito") extra = d.aprovado === "sim" ? `aprovado${d.valor ? ` ${d.valor}` : ""}${d.banco ? ` · ${d.banco}` : ""}` : "sem crédito";
-          else if (ev.action === "veiculo_vinculado") extra = d.veiculo || "";
-          else if (ev.action === "nota") extra = d.note || d.texto || "";
-          return (
-            <li key={ev.id} className="flex gap-2 text-xs">
-              <span className="shrink-0">{m.icon}</span>
-              <div className="min-w-0">
-                <span className={`font-medium ${m.color}`}>{m.label}</span>
-                {extra && (ev.action === "ia_comentario"
-                  ? <div className="text-muted-foreground mt-0.5 whitespace-pre-line leading-relaxed">{extra}</div>
-                  : <span className="text-muted-foreground"> — {extra}</span>)}
-                {ev.action === "ia_comentario" && d.proximaAcao && (
-                  <div className="text-[11px] text-fuchsia-700/80 mt-0.5">➡️ {d.proximaAcao}</div>
-                )}
-                <div className="text-[10px] text-muted-foreground">{fmtTimelineDate(ev.createdAt)} · {ev.userName}</div>
-              </div>
-            </li>
-          );
-        })}
-      </ol>
+    <div className="space-y-3">
+      {/* 1) Card único no topo: ÚLTIMA análise da IA (evita parede de blocos repetidos) */}
+      {latestAi && (
+        <div className="rounded-lg border border-fuchsia-500/25 bg-fuchsia-500/[0.04] p-3 space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-fuchsia-700 dark:text-fuchsia-400 uppercase tracking-wider flex items-center gap-1.5">
+              🤖 Situação atual (IA)
+            </span>
+            <span className="text-[10px] text-muted-foreground">{fmtTimelineDate(latestAi.createdAt)}</span>
+          </div>
+          {latestAi.details?.resumo && (
+            <div className="text-xs text-card-foreground whitespace-pre-line leading-relaxed">
+              {latestAi.details.resumo}
+            </div>
+          )}
+          {latestAi.details?.proximaAcao && (
+            <div className="text-xs font-medium text-fuchsia-700 dark:text-fuchsia-300 pt-0.5">
+              ➡️ Próximo passo: {latestAi.details.proximaAcao}
+            </div>
+          )}
+          {olderAi.length > 0 && (
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={() => setShowOlderAi((v) => !v)}
+                className="text-[11px] text-muted-foreground hover:text-foreground underline underline-offset-2"
+              >
+                {showOlderAi ? "Esconder análises anteriores" : `Ver ${olderAi.length} análise(s) anterior(es)`}
+              </button>
+              {showOlderAi && (
+                <div className="mt-2 pt-2 border-t border-fuchsia-500/15 space-y-2 max-h-48 overflow-y-auto">
+                  {olderAi.map((ev: any) => (
+                    <div key={ev.id} className="text-[11px] text-muted-foreground space-y-0.5">
+                      <div className="text-[10px] font-medium">{fmtTimelineDate(ev.createdAt)}</div>
+                      {ev.details?.resumo && <div className="whitespace-pre-line">{ev.details.resumo}</div>}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 2) Linha do Tempo limpa: apenas eventos reais e anotações humanas */}
+      <div className="rounded-lg border border-border bg-background/60 p-3">
+        <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider mb-2">
+          Histórico & Anotações ({humanEvents.length})
+        </p>
+        {humanEvents.length === 0 ? (
+          <p className="text-xs text-muted-foreground">Sem anotações ou mudanças de etapa registradas.</p>
+        ) : (
+          <ol className="space-y-2 max-h-56 overflow-y-auto pr-1">
+            {humanEvents.map((ev: any) => {
+              const m = meta[ev.action] || { label: ev.action, icon: "•", color: "text-muted-foreground" };
+              const d = ev.details || {};
+              let extra = "";
+              if (ev.action === "etapa_funil") extra = `${d.de || ""} → ${d.para || ""}`;
+              else if (ev.action === "nao_e_lead") extra = d.motivo || "";
+              else if (ev.action === "lead_criado") extra = `${d.origem === "anuncio" ? "via anúncio" : "orgânico"}${d.instancia ? ` · ${d.instancia}` : ""}`;
+              else if (ev.action === "lead_transferido") extra = `→ ${d.para || ""}${d.por ? ` (por ${d.por})` : ""}`;
+              else if (ev.action === "lead_reativado") extra = `estava: ${d.de || ""}`;
+              else if (ev.action === "credito") extra = d.aprovado === "sim" ? `aprovado${d.valor ? ` ${d.valor}` : ""}${d.banco ? ` · ${d.banco}` : ""}` : "sem crédito";
+              else if (ev.action === "veiculo_vinculado") extra = d.veiculo || "";
+              else if (ev.action === "nota") extra = d.note || d.texto || "";
+              return (
+                <li key={ev.id} className="flex gap-2 text-xs">
+                  <span className="shrink-0">{m.icon}</span>
+                  <div className="min-w-0 flex-1">
+                    <span className={`font-medium ${m.color}`}>{m.label}</span>
+                    {extra && <span className="text-card-foreground"> — {extra}</span>}
+                    <div className="text-[10px] text-muted-foreground">{fmtTimelineDate(ev.createdAt)} · {ev.userName}</div>
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+        )}
+      </div>
     </div>
   );
 }

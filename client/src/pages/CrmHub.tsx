@@ -1,16 +1,18 @@
 import { useSearch, useLocation } from "wouter";
-import { TrendingUp, Users, BookUser, Car } from "lucide-react";
+import { TrendingUp, Users, BookUser, Car, CalendarDays } from "lucide-react";
 import { trpc } from "@/lib/trpc";
 import Funnel from "./Funnel";
 import Leads from "./Leads";
 import Contacts from "./Contacts";
 import Vehicles from "./Vehicles";
+import DailyDigest from "./DailyDigest";
 
-type TabKey = "funnel" | "leads" | "contacts" | "vehicles";
+type TabKey = "funnel" | "leads" | "digest" | "contacts" | "vehicles";
 
 const ALL_TABS: { key: TabKey; label: string; icon: typeof TrendingUp; adminOnly?: boolean }[] = [
   { key: "funnel", label: "Funil Kanban", icon: TrendingUp },
   { key: "leads", label: "Leads", icon: Users },
+  { key: "digest", label: "Resumo do Dia", icon: CalendarDays },
   { key: "contacts", label: "Contatos", icon: BookUser, adminOnly: true },
   { key: "vehicles", label: "Estoque", icon: Car, adminOnly: true },
 ];
@@ -56,6 +58,7 @@ export default function CrmHub({ defaultTab = "funnel" }: { defaultTab?: TabKey 
       <div className="flex-1 min-h-0 overflow-auto">
         {active === "funnel" && <Funnel />}
         {active === "leads" && <Leads />}
+        {active === "digest" && <DailyDigest />}
         {active === "contacts" && <Contacts />}
         {active === "vehicles" && <Vehicles />}
       </div>
