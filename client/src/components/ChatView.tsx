@@ -1662,28 +1662,58 @@ function MessageBubble({ message, isFirstInGroup, reactions, showReactionPicker,
   const effectiveButtons = interactiveButtons.length > 0 ? interactiveButtons : (interactiveData?.buttons || []);
   const effectiveSections = interactiveSections.length > 0 ? interactiveSections : (interactiveData?.sections || []);
 
-  // Internal note — visível só para a equipe
+  // Eventos automáticos do sistema (transferências, novo ciclo, resumo enviado ao vendedor)
+  // Renderizam como pílulas discretas — nunca competem visualmente com comentários humanos.
+  const isAutoSystemEvent =
+    isSystem ||
+    message.messageType === "system" ||
+    (message.senderType === "internal" && (message.senderName || "").trim().toLowerCase() === "sistema");
+
+  if (isAutoSystemEvent) {
+    const rawText = String(message.content || "").trim();
+    const lines = rawText.split("\n").map((l) => l.trim()).filter(Boolean);
+    const isLongSystemCard = lines.length > 2 || rawText.length > 160;
+    const summaryLine = lines[0]?.replace(/:$/, "") || "Evento do sistema";
+
+    if (isLongSystemCard) {
+      const cleanBody = lines.slice(1).join("\n").replace(/\*([^*]+)\*/g, "$1");
+      return (
+        <div className="flex justify-center my-1.5">
+          <details className="bg-muted/70 border border-border/70 rounded-xl px-3.5 py-1.5 max-w-[82%] text-xs text-muted-foreground shadow-2xs">
+            <summary className="cursor-pointer select-none list-none flex items-center justify-center gap-2 font-medium text-foreground/80">
+              <span>{summaryLine}</span>
+              <span className="text-[10px] text-primary underline underline-offset-2">ver detalhes</span>
+              <span className="text-[10px] text-muted-foreground/70">{horaBR(message.createdAt)}</span>
+            </summary>
+            <div className="mt-2 pt-2 border-t border-border/60 text-left text-[11px] leading-relaxed text-foreground/85 whitespace-pre-wrap break-words">
+              {cleanBody}
+            </div>
+          </details>
+        </div>
+      );
+    }
+
+    return (
+      <div className="flex justify-center my-1.5">
+        <div className="bg-muted/70 border border-border/60 text-muted-foreground text-[11px] px-3.5 py-1 rounded-full max-w-[85%] text-center inline-flex items-center gap-1.5">
+          <span>{rawText}</span>
+          <span className="text-[10px] opacity-65 shrink-0">{horaBR(message.createdAt)}</span>
+        </div>
+      </div>
+    );
+  }
+
+  // Comentário interno humano — visível só para a equipe
   if (message.senderType === "internal") {
     return (
       <div className="flex justify-center my-2 py-1">
         <div className="bg-amber-500/10 border border-amber-500/30 rounded-lg px-4 py-2 max-w-[75%] shadow-sm">
           <div className="flex items-center gap-1.5 mb-0.5">
             <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-amber-600"><path d="M15.5 3H5a2 2 0 0 0-2 2v14c0 1.1.9 2 2 2h14a2 2 0 0 0 2-2V8.5L15.5 3Z"/><path d="M15 3v6h6"/></svg>
-            <span className="text-[10px] font-semibold text-amber-600 uppercase tracking-wide">Nota interna · {message.senderName || "Equipe"}</span>
+            <span className="text-[10px] font-semibold text-amber-700 dark:text-amber-400 uppercase tracking-wide">Comentário interno · {message.senderName || "Equipe"}</span>
           </div>
-          <p className="text-sm text-amber-900 whitespace-pre-wrap break-words">{message.content}</p>
-          <p className="text-[10px] text-amber-600/50 text-right mt-0.5">{horaBR(message.createdAt)}</p>
-        </div>
-      </div>
-    );
-  }
-
-  // System message
-  if (isSystem || message.messageType === "system") {
-    return (
-      <div className="flex justify-center my-2 py-1">
-        <div className="bg-[#ffffff] text-[#54656f] text-xs px-4 py-1.5 rounded-full max-w-[85%] text-center shadow-sm">
-          {message.content}
+          <p className="text-sm text-amber-950 dark:text-amber-100 whitespace-pre-wrap break-words">{message.content}</p>
+          <p className="text-[10px] text-amber-600/60 text-right mt-0.5">{horaBR(message.createdAt)}</p>
         </div>
       </div>
     );

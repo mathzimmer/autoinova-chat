@@ -179,6 +179,10 @@ export async function handleOfficialMessage(body: any, phoneNumberId: string): P
         processedAny = true;
         emitNewMessage(result.conversationId, result.message);
         emitConversationUpdate(result.conversationId, {});
+        // Captura atribuição de anúncio CTWA (ex: cliente clicou no anúncio do veículo)
+        if (msg.referral) {
+          import("./agentV2Runtime").then((m) => m.captureCtwaReferral(result.conversationId, phone, msg.referral)).catch(() => {});
+        }
         // Marca reengajamento/resgate como respondido + aplica resposta de campanha (tag/fluxo)
         import("./reengagement").then((m) => m.markReengagementResponded(result.conversationId)).catch(() => {});
         import("./rescueJob").then((m) => m.markRescueResponded(result.conversationId)).catch(() => {});

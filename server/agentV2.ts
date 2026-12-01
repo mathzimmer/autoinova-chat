@@ -78,6 +78,7 @@ type AgentV2SessionState = {
   lead?: LeadData;
   currentTurn?: number;
   lastListTurn?: number;
+  triageTurns?: number;
   touchedAt?: number;
 };
 const MAX_RAM_SESSIONS = 300;
@@ -121,6 +122,7 @@ async function hydrateSessionFromDb(sessionId: string): Promise<void> {
         lead: saved.lead || undefined,
         currentTurn: saved.currentTurn || 0,
         lastListTurn: saved.lastListTurn || 0,
+        triageTurns: saved.triageTurns || 0,
         touchedAt: Date.now(),
       });
     }
@@ -148,6 +150,7 @@ async function persistSessionToDb(sessionId: string): Promise<void> {
           lead: st.lead || undefined,
           currentTurn: st.currentTurn || 0,
           lastListTurn: st.lastListTurn || 0,
+          triageTurns: st.triageTurns || 0,
         },
       },
     } as any);
@@ -1032,6 +1035,7 @@ export async function runAgentV2Turn(input: {
   sessionId: string;
   history: ChatTurn[];
   message: string;
+  adContext?: string;
 }): Promise<AgentResult> {
   const turnStartMs = Date.now();
   const cfg = await getAgentV2Config();
@@ -1040,6 +1044,7 @@ export async function runAgentV2Turn(input: {
   await hydrateSessionFromDb(input.sessionId);
   const s = sess(input.sessionId);
   s.currentTurn = (s.currentTurn || 0) + 1; // marca o turno (pra acumular lastList nas buscas deste turno)
+  s.triageTurns = (s.triageTurns || 0) + 1; // contador real de turnos DESTE ciclo de triagem (nunca conta histórico velho)
 
   // Carrega itens ativos da Base de Conhecimento da loja (unifica aba Base de Conhecimento com o Agent V2)
   let kbBlock = "";
@@ -1129,7 +1134,10 @@ export async function runAgentV2Turn(input: {
   if (tratarComoSelecao && !ambiguas) { const lead = s.lead || (s.lead = {}); lead.veiculoId = selectedId!; }
 
   // Funil guiado (Triagem Curta): objetivo é descobrir carro + troca/pagamento e transferir rápido.
-  const customerTurns = input.history.filter((h) => h.role === "user").length + 1;
+  const customerTurns = s.triageTurns || 1;
+  const adBlock = (input.adContext && input.adContext.trim() && !s.lead?.veiculoId)
+    ? `\n\n=== ANÚNCIO CLICADO PELO CLIENTE (CTWA) ===\nO cliente chegou clicando no anúncio: "${input.adContext.trim()}". Se a mensagem dele for genérica ("oi", "tenho interesse", "ainda tem?", "qual o valor?"), assuma que ele quer saber DESSE carro e chame buscar_veiculos IMEDIATAMENTE usando o modelo do anúncio.`
+    : "";
   const funnelBlock = `\n\n=== TRIAGEM CURTA (dados já coletados) ===\n${resumoLead(s.lead, s.shown) || "(nada ainda)"}\n➡️ ${nextStep(s.lead || {})}\n\nREGRA DE OURO: responda de forma direta e natural, faça no máximo 1 pergunta por vez e NUNCA peça CPF, data de nascimento ou dados repetidos. Se o cliente pedir simulação, desconto, visita ou falar com vendedor, transfira imediatamente.`;
 
   // Ordem: persona → regras editáveis (comportamento) → regras fixas → info da loja → memória → funil.
@@ -1152,7 +1160,7 @@ export async function runAgentV2Turn(input: {
   const firstTurnBlock = isFirstTurn
     ? `\n\n⚠️ É A PRIMEIRA MENSAGEM DA CONVERSA: comece com uma SAUDAÇÃO curta numa mensagem e, na mensagem SEGUINTE (separada por "|||"), responda/aja sobre o que o cliente pediu.`
     : "";
-  const system = `${cfg.persona}\n\n${cfg.rules}\n\n${coreRules}\n\n=== INFORMAÇÕES DA LOJA (use somente estas) ===\n${businessInfo}\n\n=== FAQ E CONTORNO DE OBJEÇÕES ===\n${faq}${kbBlock}${shownBlock}${selBlock}${funnelBlock}${visitBlock}${firstTurnBlock}`;
+  const system = `${cfg.persona}\n\n${cfg.rules}\n\n${coreRules}\n\n=== INFORMAÇÕES DA LOJA (use somente estas) ===\n${businessInfo}\n\n=== FAQ E CONTORNO DE OBJEÇÕES ===\n${faq}${kbBlock}${shownBlock}${selBlock}${adBlock}${funnelBlock}${visitBlock}${firstTurnBlock}`;
 
   const messages: LLMMsg[] = [{ role: "system", content: system }];
   for (const h of input.history.slice(-20)) messages.push({ role: h.role, content: h.content });

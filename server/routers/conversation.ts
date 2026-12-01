@@ -4,7 +4,7 @@ import { and, eq, inArray, ne, or } from "drizzle-orm";
 import { protectedProcedure, adminProcedure, router } from "../_core/trpc";
 import {
   getDb, listConversations, getConversationById, updateConversation,
-  markMessagesAsRead, pauseFlowSessionByConversation, upsertLead,
+  markMessagesAsRead, pauseFlowSessionByConversation, upsertLead, getLeadByConversationId,
   getContactByPhone, createContact, updateContact, createMessage,
 } from "../db";
 import { listTeamMembers as listTeamMembersAuth } from "../teamAuth";
@@ -354,19 +354,130 @@ export const conversationRouter = router({
       return { success: true, count: input.ids.length };
     }),
 
-  /** Exclui permanentemente uma ou várias conversas — exclusivo de administradores */
+  /** Reinicia o ciclo de triagem da IA mantendo o histórico visual (melhor prática de CRM) */
+  resetTriage: protectedProcedure
+    .input(z.object({
+      conversationId: z.number(),
+      resetLeadFields: z.boolean().default(true),
+      reactivateAi: z.boolean().default(true),
+    }))
+    .mutation(async ({ input, ctx }) => {
+      const conv = await assertCanAccessConversation(ctx, input.conversationId);
+      const { resetSession } = await import("../agentV2");
+      resetSession(String(input.conversationId));
+
+      const prevMeta = ((conv as any).metadata as Record<string, unknown>) || {};
+      const nextMeta: Record<string, unknown> = { ...prevMeta };
+      delete nextMeta.handedOffAt;
+      delete nextMeta.agentV2State;
+      delete nextMeta.assignedSellerId;
+      delete nextMeta.assignedSellerName;
+      delete nextMeta.assignedStore;
+      nextMeta.aiSessionStartedAt = Date.now();
+
+      const patch: Record<string, unknown> = {
+        metadata: nextMeta,
+        status: "open",
+      };
+      if (input.reactivateAi) {
+        patch.aiActive = true;
+        patch.routingState = "ai_agent";
+      }
+      await updateConversation(input.conversationId, patch as any);
+
+      if (input.resetLeadFields) {
+        const db = await getDb();
+        const lead = await getLeadByConversationId(input.conversationId);
+        if (db && lead) {
+          const { leads: leadsTable } = await import("../../drizzle/schema");
+          const { eq } = await import("drizzle-orm");
+          await db.update(leadsTable).set({
+            vehicleId: null,
+            vehicleInterest: null,
+            hasTrade: null,
+            tradeVehicle: null,
+            tradeYear: null,
+            tradeKm: null,
+            tradeYearInt: null,
+            tradeKmInt: null,
+            paymentMethod: null,
+            downPayment: null,
+            downPaymentCents: null,
+            notes: null,
+            funnelStatus: "novo" as any,
+            status: "new" as any,
+            temperature: "frio" as any,
+            updatedAt: new Date(),
+          } as any).where(eq(leadsTable.id, lead.id));
+        }
+      }
+
+      const sysMsg = await createMessage({
+        conversationId: input.conversationId,
+        content: input.resetLeadFields
+          ? "🔄 Novo ciclo de atendimento iniciado — memória da IA e dados de triagem reiniciados (histórico preservado para consulta)."
+          : "🔄 Memória da IA reiniciada para novo ciclo (histórico preservado para consulta).",
+        senderType: "internal",
+        senderName: "Sistema",
+        messageType: "system",
+      } as any);
+      emitNewMessage(input.conversationId, sysMsg);
+      emitConversationUpdate(input.conversationId, {
+        aiActive: input.reactivateAi ? true : conv.aiActive,
+        routingState: input.reactivateAi ? "ai_agent" : (conv as any).routingState,
+        status: "open",
+      });
+      return { success: true };
+    }),
+
+  /** Exclui permanentemente uma ou várias conversas + leads órfãos + sessão IA — exclusivo de administradores */
   bulkDelete: adminProcedure
     .input(z.object({ ids: z.array(z.number()).min(1) }))
     .mutation(async ({ input }) => {
       const db = await getDb();
       if (!db) throw new Error("Database not available");
-      const { conversations: convTable, messages: msgTable, conversationLabels: clTable, conversationReminders: crTable, scheduledMessages: smTable } = await import("../../drizzle/schema");
-      const { inArray } = await import("drizzle-orm");
+      const {
+        conversations: convTable,
+        messages: msgTable,
+        conversationLabels: clTable,
+        conversationReminders: crTable,
+        scheduledMessages: smTable,
+        leads: leadsTable,
+        chatFlowSessions: cfsTable,
+        sellerAssignments: saTable,
+        aiDecisions: aiDecTable,
+      } = await import("../../drizzle/schema");
+      const { inArray, notInArray, and } = await import("drizzle-orm");
+      const { resetSession } = await import("../agentV2");
+
+      // Coleta leadIds vinculados antes de apagar as conversas
+      const convRows = await db.select({ id: convTable.id, leadId: convTable.leadId }).from(convTable).where(inArray(convTable.id, input.ids));
+      const candidateLeadIds = convRows.map((c) => c.leadId).filter((x): x is number => typeof x === "number");
+
+      for (const id of input.ids) resetSession(String(id));
+
       await db.delete(msgTable).where(inArray(msgTable.conversationId, input.ids));
       await db.delete(clTable).where(inArray(clTable.conversationId, input.ids));
       await db.delete(crTable).where(inArray(crTable.conversationId, input.ids));
       await db.delete(smTable).where(inArray(smTable.conversationId, input.ids));
+      await db.delete(cfsTable).where(inArray(cfsTable.conversationId, input.ids)).catch(() => {});
+      await db.delete(saTable).where(inArray(saTable.conversationId, input.ids)).catch(() => {});
+      await db.delete(aiDecTable).where(inArray(aiDecTable.conversationId, input.ids)).catch(() => {});
       await db.delete(convTable).where(inArray(convTable.id, input.ids));
+
+      // Remove leads cuja conversa foi apagada (se nenhuma outra conversa ainda aponta pra eles)
+      await db.delete(leadsTable).where(inArray(leadsTable.conversationId, input.ids)).catch(() => {});
+      if (candidateLeadIds.length > 0) {
+        const stillUsed = await db
+          .select({ leadId: convTable.leadId })
+          .from(convTable)
+          .where(and(inArray(convTable.leadId, candidateLeadIds), notInArray(convTable.id, input.ids)));
+        const usedSet = new Set(stillUsed.map((r) => r.leadId).filter(Boolean));
+        const orphanIds = candidateLeadIds.filter((lid) => !usedSet.has(lid));
+        if (orphanIds.length > 0) {
+          await db.delete(leadsTable).where(inArray(leadsTable.id, orphanIds)).catch(() => {});
+        }
+      }
       return { success: true, count: input.ids.length };
     }),
 

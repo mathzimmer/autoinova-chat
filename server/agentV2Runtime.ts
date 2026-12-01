@@ -8,11 +8,176 @@
  */
 import {
   getConversationById, listMessages, createMessage, upsertLead,
-  assignSellerRoundRobin, updateConversation, getSetting,
+  assignSellerRoundRobin, updateConversation, getSetting, getLeadByConversationId,
 } from "./db";
-import { runAgentV2Turn, type ChatTurn } from "./agentV2";
+import { runAgentV2Turn, resetSession, type ChatTurn, type AgentResult } from "./agentV2";
 import { sendSellerNotification } from "./whatsapp";
-import { emitNewMessage } from "./socket";
+import { emitNewMessage, emitConversationUpdate } from "./socket";
+
+const CYCLE_GAP_MS = 24 * 60 * 60 * 1000; // 24h sem falar → trata como novo ciclo na IA (mantendo histórico visual)
+
+/**
+ * Captura atribuição de anúncio Click-to-WhatsApp (CTWA) em qualquer número oficial
+ * (seja modo normal/coexistência ou modo agent_v2), salvando no lead e em
+ * `conversation.metadata.lastAdReferral` para o Agente Principal já saber o carro clicado.
+ */
+export async function captureCtwaReferral(conversationId: number, phone: string, referral: any): Promise<void> {
+  if (!referral || typeof referral !== "object") return;
+  const ctwaId = referral.ctwa_clid || undefined;
+  const headline = referral.headline || undefined;
+  const body = referral.body || undefined;
+  const sourceId = referral.source_id || undefined;
+  const sourceUrl = referral.source_url || undefined;
+  if (!ctwaId && !headline && !sourceId) return;
+
+  try {
+    await upsertLead({
+      conversationId,
+      phone,
+      ...(ctwaId ? { ctwaId } : {}),
+      utmSource: "meta_ctwa",
+      ...(sourceId ? { utmMedium: String(sourceId) } : {}),
+      ...(headline || sourceId ? { utmCampaign: String(headline || sourceId) } : {}),
+      ...(sourceUrl ? { landingPage: String(sourceUrl) } : {}),
+    } as any);
+  } catch (e) {
+    console.error("[CTWA] erro ao salvar referral no lead:", e);
+  }
+
+  try {
+    const conv = await getConversationById(conversationId);
+    if (conv) {
+      const prevMeta = ((conv as any).metadata as Record<string, unknown>) || {};
+      await updateConversation(conversationId, {
+        metadata: {
+          ...prevMeta,
+          lastAdReferral: {
+            ctwaId: ctwaId || null,
+            headline: headline || null,
+            body: body || null,
+            sourceId: sourceId || null,
+            sourceUrl: sourceUrl || null,
+            at: Date.now(),
+          },
+        },
+      } as any);
+      emitConversationUpdate(conversationId, {});
+    }
+  } catch (e) {
+    console.error("[CTWA] erro ao salvar lastAdReferral na conversa:", e);
+  }
+}
+
+/**
+ * Isola apenas as mensagens do CICLO ATUAL de atendimento para enviar à IA:
+ *  - ignora tudo anterior a `metadata.aiSessionStartedAt` (novo ciclo / reset manual);
+ *  - ignora tudo anterior a um hiato > 24h entre mensagens consecutivas (cliente que voltou dias depois).
+ * O histórico visual no CRM permanece 100% intacto para o vendedor consultar.
+ */
+export function sliceCurrentCycleMessages(
+  ordered: any[],
+  meta: Record<string, unknown>,
+): { cycle: any[]; startedFreshCycle: boolean } {
+  if (!ordered.length) return { cycle: [], startedFreshCycle: false };
+  const msgTs = (m: any) => {
+    const raw = m?.createdAt;
+    const t = raw instanceof Date ? raw.getTime() : raw ? new Date(raw).getTime() : 0;
+    return Number.isFinite(t) ? t : 0;
+  };
+
+  let cutoffMs = 0;
+  if (typeof meta.aiSessionStartedAt === "number" && meta.aiSessionStartedAt > 0) {
+    cutoffMs = Math.max(cutoffMs, meta.aiSessionStartedAt);
+  }
+
+  let filtered = cutoffMs > 0 ? ordered.filter((m) => msgTs(m) >= cutoffMs) : [...ordered];
+  if (!filtered.length) filtered = [ordered[ordered.length - 1]];
+
+  // Detecta hiato > 24h dentro da janela: mantém apenas do último hiato em diante
+  let cutIdx = 0;
+  for (let i = 1; i < filtered.length; i++) {
+    const prev = msgTs(filtered[i - 1]);
+    const curr = msgTs(filtered[i]);
+    if (prev > 0 && curr > 0 && curr - prev > CYCLE_GAP_MS) {
+      cutIdx = i;
+    }
+  }
+  const startedFreshCycle = cutIdx > 0;
+  return { cycle: filtered.slice(cutIdx), startedFreshCycle };
+}
+
+/** Resolve o contexto do anúncio CTWA recente (< 24h) para injetar na 1ª resposta do Agente. */
+export async function resolveRecentAdContext(conversationId: number, meta: Record<string, unknown>): Promise<string | undefined> {
+  const ref = meta?.lastAdReferral as any;
+  if (ref && typeof ref === "object") {
+    const age = Date.now() - Number(ref.at || 0);
+    if (age < CYCLE_GAP_MS) {
+      const text = [ref.headline, ref.body].filter(Boolean).join(" — ").trim();
+      if (text) return text.slice(0, 220);
+    }
+  }
+  try {
+    const lead: any = await getLeadByConversationId(conversationId);
+    if (lead?.utmSource === "meta_ctwa" && lead?.utmCampaign) {
+      const updated = lead.updatedAt ? new Date(lead.updatedAt).getTime() : 0;
+      if (updated > 0 && Date.now() - updated < CYCLE_GAP_MS) {
+        return String(lead.utmCampaign).slice(0, 220);
+      }
+    }
+  } catch { /* noop */ }
+  return undefined;
+}
+
+/**
+ * Grava turno a turno os dados já coletados pelo Agente V2 no Lead do CRM,
+ * mantendo o painel lateral ("Dados do Lead") sempre sincronizado em tempo real.
+ */
+export async function syncAgentV2LeadProgress(
+  conversationId: number,
+  phone: string,
+  out: AgentResult,
+): Promise<void> {
+  const L: any = out.lead || {};
+  const hasAny = Boolean(
+    L.nome || L.cidade || L.veiculoId || L.veiculoInteresse ||
+    L.temTroca !== undefined || L.trocaModelo || L.pagamento || L.finEntrada,
+  );
+  if (!hasAny) return;
+
+  try {
+    const vehShown = out.shownVehicles?.find((x) => x.id === L.veiculoId);
+    const vehTitle = vehShown ? `${vehShown.title}${vehShown.year ? ` ${vehShown.year}` : ""}` : undefined;
+    const existing: any = await getLeadByConversationId(conversationId).catch(() => null);
+
+    // Só avança o funil automaticamente se ainda estiver no início (não regride negociando/fechado)
+    const earlyStages = new Set(["novo", "interesse_definido", "pagamento_definido", "dados_troca"]);
+    let nextFunnel: string | undefined;
+    if (!existing?.funnelStatus || earlyStages.has(existing.funnelStatus)) {
+      if (L.pagamento) nextFunnel = "pagamento_definido";
+      else if (L.temTroca && L.trocaModelo) nextFunnel = "dados_troca";
+      else if (L.veiculoId || L.veiculoInteresse) nextFunnel = "interesse_definido";
+    }
+
+    await upsertLead({
+      conversationId,
+      phone,
+      ...(L.nome ? { name: L.nome } : {}),
+      ...(L.cidade ? { city: L.cidade } : {}),
+      ...(L.veiculoId ? { vehicleId: L.veiculoId } : {}),
+      ...(vehTitle || L.veiculoInteresse ? { vehicleInterest: vehTitle || L.veiculoInteresse } : {}),
+      ...(L.temTroca !== undefined ? { hasTrade: L.temTroca } : {}),
+      ...(L.trocaModelo ? { tradeVehicle: L.trocaModelo } : {}),
+      ...(L.trocaAno ? { tradeYear: L.trocaAno } : {}),
+      ...(L.trocaKm ? { tradeKm: L.trocaKm } : {}),
+      ...(L.pagamento ? { paymentMethod: L.pagamento } : {}),
+      ...(L.finEntrada ? { downPayment: L.finEntrada } : {}),
+      ...(nextFunnel ? { funnelStatus: nextFunnel } : {}),
+    } as any);
+    emitConversationUpdate(conversationId, {});
+  } catch (e) {
+    console.error("[AgentV2] syncAgentV2LeadProgress falhou:", e);
+  }
+}
 
 export type AgentV2Sender = {
   text: (body: string) => Promise<any>;
@@ -66,13 +231,20 @@ export async function respondAgentV2Generic(conversationId: number, sender: Agen
 
   const recent = await listMessages(conversationId, 40);
   const ordered = [...recent].sort((a: any, b: any) => (a.id || 0) - (b.id || 0));
-
-  // Batch = mensagens do cliente após a última resposta do bot/atendente.
-  let lastBotIdx = -1;
-  for (let i = ordered.length - 1; i >= 0; i--) {
-    if (ordered[i].senderType === "bot" || ordered[i].senderType === "agent") { lastBotIdx = i; break; }
+  const { cycle, startedFreshCycle } = sliceCurrentCycleMessages(ordered, meta);
+  if (startedFreshCycle) {
+    resetSession(String(conversationId));
+    await updateConversation(conversationId, {
+      metadata: { ...meta, aiSessionStartedAt: Date.now() - 60_000, agentV2State: undefined },
+    } as any).catch(() => {});
   }
-  const batch = ordered.slice(lastBotIdx + 1).filter((m: any) => m.senderType === "customer");
+
+  // Batch = mensagens do cliente após a última resposta do bot/atendente dentro do ciclo atual.
+  let lastBotIdx = -1;
+  for (let i = cycle.length - 1; i >= 0; i--) {
+    if (cycle[i].senderType === "bot" || cycle[i].senderType === "agent") { lastBotIdx = i; break; }
+  }
+  const batch = cycle.slice(lastBotIdx + 1).filter((m: any) => m.senderType === "customer");
   if (batch.length === 0) return;
 
   const imgs = batch.filter((m: any) => m.messageType === "image").length;
@@ -81,14 +253,16 @@ export async function respondAgentV2Generic(conversationId: number, sender: Agen
   if (imgs > 0) messageText = `${messageText ? messageText + "\n" : ""}[o cliente enviou ${imgs} ${imgs === 1 ? "foto" : "fotos"}]`.trim();
   if (!messageText) messageText = batch[batch.length - 1].content || "";
 
-  const history: ChatTurn[] = ordered
+  const history: ChatTurn[] = cycle
     .slice(0, lastBotIdx + 1)
     .filter((m: any) => m.senderType === "customer" || m.senderType === "bot")
     .map((m: any) => ({ role: m.senderType === "customer" ? "user" : "assistant", content: m.content || "" }));
 
+  const adContext = await resolveRecentAdContext(conversationId, meta);
+
   let out;
   try {
-    out = await runAgentV2Turn({ sessionId: String(conversationId), history: history.slice(-20), message: messageText });
+    out = await runAgentV2Turn({ sessionId: String(conversationId), history: history.slice(-20), message: messageText, adContext });
   } catch (e: any) {
     console.error("[AgentV2Runtime] runAgentV2Turn falhou:", e);
     try {
@@ -139,6 +313,11 @@ export async function respondAgentV2Generic(conversationId: number, sender: Agen
     });
     emitNewMessage(conversationId, bm);
     if (i < parts.length - 1) await new Promise((r) => setTimeout(r, 250));
+  }
+
+  // Mantém o card "Dados do Lead" atualizado em tempo real a cada turno (mesmo antes do handoff)
+  if (!out.handoff) {
+    await syncAgentV2LeadProgress(conversationId, conv.phone || "", out);
   }
 
   // HANDOFF real (paridade total com agentV2Channel: pausa IA, salva CPF/nascimento e handedOffAt).

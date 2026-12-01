@@ -138,6 +138,11 @@ export async function handleAgentV2Message(body: any, phoneNumberId: string): Pr
       emitNewMessage(conversationId, mirror.message);
       emitConversationUpdate(conversationId, {});
 
+      // Captura atribuição de anúncio CTWA (ex: cliente clicou no anúncio da Triton)
+      if (msg.referral) {
+        import("./agentV2Runtime").then((m) => m.captureCtwaReferral(conversationId, phone, msg.referral)).catch(() => {});
+      }
+
       // Marca reengajamento/resgate como respondido + aplica resposta de campanha (tag/fluxo)
       import("./reengagement").then((m) => m.markReengagementResponded(conversationId)).catch(() => {});
       import("./rescueJob").then((m) => m.markRescueResponded(conversationId)).catch(() => {});
@@ -177,15 +182,25 @@ async function respondAgentV2(conversationId: number, phoneNumberId: string, pho
   if (conv.aiActive === false) return;
   if (meta.handedOffAt) return;
 
+  const { sliceCurrentCycleMessages, resolveRecentAdContext, syncAgentV2LeadProgress } = await import("./agentV2Runtime");
+  const { resetSession } = await import("./agentV2");
+
   const recent = await listMessages(conversationId, 40);
   const ordered = [...recent].sort((a: any, b: any) => (a.id || 0) - (b.id || 0));
-
-  // Batch = mensagens do cliente depois da última resposta do bot.
-  let lastBotIdx = -1;
-  for (let i = ordered.length - 1; i >= 0; i--) {
-    if (ordered[i].senderType === "bot" || ordered[i].senderType === "agent") { lastBotIdx = i; break; }
+  const { cycle, startedFreshCycle } = sliceCurrentCycleMessages(ordered, meta);
+  if (startedFreshCycle) {
+    resetSession(String(conversationId));
+    await updateConversation(conversationId, {
+      metadata: { ...meta, aiSessionStartedAt: Date.now() - 60_000, agentV2State: undefined },
+    } as any).catch(() => {});
   }
-  const batch = ordered.slice(lastBotIdx + 1).filter((m: any) => m.senderType === "customer");
+
+  // Batch = mensagens do cliente depois da última resposta do bot dentro do ciclo atual.
+  let lastBotIdx = -1;
+  for (let i = cycle.length - 1; i >= 0; i--) {
+    if (cycle[i].senderType === "bot" || cycle[i].senderType === "agent") { lastBotIdx = i; break; }
+  }
+  const batch = cycle.slice(lastBotIdx + 1).filter((m: any) => m.senderType === "customer");
   if (batch.length === 0) return; // nada novo a responder
 
   // "Digitando…" pro cliente enquanto o agente pensa (some ao enviar a 1ª msg
@@ -200,15 +215,17 @@ async function respondAgentV2(conversationId: number, phoneNumberId: string, pho
   if (imgs > 0) messageText = `${messageText ? messageText + "\n" : ""}[o cliente enviou ${imgs} ${imgs === 1 ? "foto" : "fotos"}]`.trim();
   if (!messageText) messageText = batch[batch.length - 1].content || "";
 
-  // Histórico = tudo antes do batch.
-  const history: ChatTurn[] = ordered
+  // Histórico = tudo antes do batch dentro do ciclo atual.
+  const history: ChatTurn[] = cycle
     .slice(0, lastBotIdx + 1)
     .filter((m: any) => m.senderType === "customer" || m.senderType === "bot")
     .map((m: any) => ({ role: m.senderType === "customer" ? "user" : "assistant", content: m.content || "" }));
 
+  const adContext = await resolveRecentAdContext(conversationId, meta);
+
   let out;
   try {
-    out = await runAgentV2Turn({ sessionId: String(conversationId), history: history.slice(-20), message: messageText });
+    out = await runAgentV2Turn({ sessionId: String(conversationId), history: history.slice(-20), message: messageText, adContext });
   } catch (e: any) {
     console.error("[AgentV2Channel] runAgentV2Turn falhou:", e);
     // Alerta o time no Sino do CRM para o cliente não ficar no vácuo
@@ -261,6 +278,11 @@ async function respondAgentV2(conversationId: number, phoneNumberId: string, pho
     });
     emitNewMessage(conversationId, bm);
     if (i < parts.length - 1) await new Promise((r) => setTimeout(r, 250));
+  }
+
+  // Atualiza "Dados do Lead" em tempo real a cada turno (mesmo antes do handoff)
+  if (!out.handoff) {
+    await syncAgentV2LeadProgress(conversationId, phone, out);
   }
 
   // HANDOFF real: grava o lead, pausa a IA, roteia pro vendedor da LOJA do carro e notifica.

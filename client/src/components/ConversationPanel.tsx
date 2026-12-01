@@ -8,7 +8,8 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Bot, UserCheck, Phone, Car, CreditCard, ArrowLeftRight, Target, Zap, ZapOff, Pencil, Save, X, Mail, StickyNote, DollarSign, ExternalLink, Link2, FileText, UserCog, Trash2, Copy, GitBranch, PlayCircle, PauseCircle, Megaphone, Loader2, ClipboardList, Plus } from "lucide-react";
+import { Bot, UserCheck, Phone, Car, CreditCard, ArrowLeftRight, Target, Zap, ZapOff, Pencil, Save, X, Mail, StickyNote, DollarSign, ExternalLink, Link2, FileText, UserCog, Trash2, Copy, GitBranch, PlayCircle, PauseCircle, Megaphone, Loader2, ClipboardList, Plus, RotateCcw } from "lucide-react";
+import { useAuth } from "@/_core/hooks/useAuth";
 import { toast } from "sonner";
 
 const FUNNEL_STAGES: { value: string; label: string }[] = [
@@ -35,11 +36,32 @@ type Props = {
 };
 
 export default function ConversationPanel({ conversationId }: Props) {
+  const { user } = useAuth();
+  const isAdmin = user?.role === "admin";
   const utils = trpc.useUtils();
   const { data: conversation } = trpc.conversation.getById.useQuery({ id: conversationId });
   const { data: lead, refetch: refetchLead } = trpc.lead.getByConversation.useQuery({ conversationId });
   const { data: vehicles } = trpc.vehicle.list.useQuery();
   const { data: teamMembers } = trpc.team.list.useQuery();
+
+  const resetTriageMutation = trpc.conversation.resetTriage.useMutation({
+    onSuccess: () => {
+      utils.conversation.getById.invalidate({ id: conversationId });
+      utils.conversation.list.invalidate();
+      utils.message.list.invalidate({ conversationId });
+      refetchLead();
+      toast.success("Novo ciclo iniciado — IA pronta para atender do zero!");
+    },
+    onError: (err: any) => toast.error("Erro ao reiniciar: " + err.message),
+  });
+
+  const deleteConvMutation = trpc.conversation.bulkDelete.useMutation({
+    onSuccess: () => {
+      utils.conversation.list.invalidate();
+      toast.success("Conversa e lead removidos completamente.");
+    },
+    onError: (err: any) => toast.error("Erro ao apagar: " + err.message),
+  });
   const assignAgent = trpc.conversation.assignAgent.useMutation({
     onSuccess: () => {
       utils.conversation.getById.invalidate({ id: conversationId });
@@ -545,6 +567,58 @@ ${(lead as any).notes || "N/A"}
       </div>
       )}
 
+      {/* ── CICLO DE ATENDIMENTO & TESTES (aba Controle & IA) ── */}
+      {panelTab === "control" && (
+        <div className="p-4 border-b border-border shrink-0 space-y-2">
+          <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Ciclo de Atendimento</h4>
+          <p className="text-[11px] text-muted-foreground leading-relaxed">
+            O histórico visual fica preservado para consulta, mas a IA lê apenas o ciclo atual. Reinicie quando o cliente voltar com novo interesse ou para testar do zero.
+          </p>
+          <Button
+            size="sm"
+            variant="outline"
+            className="w-full h-8 text-xs justify-start"
+            disabled={resetTriageMutation.isPending}
+            onClick={() => {
+              if (confirm("Iniciar novo ciclo de atendimento? O histórico visual continua visível, mas a memória da IA e os dados antigos de triagem do lead serão zerados e a IA será reativada.")) {
+                resetTriageMutation.mutate({ conversationId, resetLeadFields: true, reactivateAi: true });
+              }
+            }}
+          >
+            {resetTriageMutation.isPending ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <RotateCcw className="h-3.5 w-3.5 mr-1.5" />}
+            Novo ciclo (zerar IA + triagem)
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="w-full h-7 text-[11px] justify-start text-muted-foreground"
+            disabled={resetTriageMutation.isPending}
+            onClick={() => resetTriageMutation.mutate({ conversationId, resetLeadFields: false, reactivateAi: true })}
+          >
+            <Bot className="h-3.5 w-3.5 mr-1.5" />
+            Reiniciar só memória da IA (manter lead)
+          </Button>
+          {isAdmin && (
+            <div className="pt-2 border-t border-border/60">
+              <Button
+                size="sm"
+                variant="ghost"
+                className="w-full h-8 text-xs justify-start text-destructive hover:text-destructive hover:bg-destructive/10"
+                disabled={deleteConvMutation.isPending}
+                onClick={() => {
+                  if (confirm("ATENÇÃO (Admin): apagar permanentemente TODAS as mensagens, o lead e o histórico desta conversa? Use apenas para limpar testes.")) {
+                    deleteConvMutation.mutate({ ids: [conversationId] });
+                  }
+                }}
+              >
+                {deleteConvMutation.isPending ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5 mr-1.5" />}
+                Apagar conversa e lead (testes)
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* ── TRANSFERIR PARA VENDEDOR (só conversas da matriz) ── */}
       {panelTab === "control" && conversation.channel !== "evolution" && (evoInstances || []).length > 0 && (
         <div className="p-4 border-b border-border shrink-0">
@@ -749,13 +823,15 @@ ${(lead as any).notes || "N/A"}
         ) : lead ? (
           <div className="space-y-3">
             {lead.intention && <LeadField icon={<Target className="h-3.5 w-3.5" />} label="Intenção" value={lead.intention} />}
-            {lead.vehicleInterest && <LeadField icon={<Car className="h-3.5 w-3.5" />} label="Veículo de Interesse" value={lead.vehicleInterest} />}
+            {!linkedVehicle && lead.vehicleInterest && (
+              <LeadField icon={<Car className="h-3.5 w-3.5" />} label="Veículo de Interesse" value={lead.vehicleInterest} />
+            )}
             {linkedVehicle && (
-              <div className="p-2 rounded-md bg-primary/10 border border-primary/20">
+              <div className="p-2.5 rounded-md bg-primary/10 border border-primary/20">
                 <div className="flex items-center justify-between mb-1">
                   <div className="flex items-center gap-1.5">
                     <Link2 className="h-3 w-3 text-primary" />
-                    <span className="text-[10px] text-primary uppercase tracking-wider font-semibold">Veículo Vinculado</span>
+                    <span className="text-[10px] text-primary uppercase tracking-wider font-semibold">Veículo de Interesse</span>
                   </div>
                   <Button
                     variant="ghost"
@@ -770,7 +846,13 @@ ${(lead as any).notes || "N/A"}
                   </Button>
                 </div>
                 <p className="text-sm text-card-foreground font-medium">{linkedVehicle.title || `${linkedVehicle.brand} ${linkedVehicle.model}`}</p>
-                <p className="text-xs text-muted-foreground">{linkedVehicle.year} | R$ {linkedVehicle.price?.toLocaleString("pt-BR")} | {linkedVehicle.mileage?.toLocaleString("pt-BR")} km</p>
+                <p className="text-xs text-muted-foreground">
+                  {linkedVehicle.year} · R$ {linkedVehicle.price?.toLocaleString("pt-BR")}
+                  {linkedVehicle.mileage ? ` · ${linkedVehicle.mileage.toLocaleString("pt-BR")} km` : ""}
+                </p>
+                {linkedVehicle.seller && (
+                  <p className="text-[11px] text-primary/90 font-medium mt-0.5">🏪 {linkedVehicle.seller}</p>
+                )}
                 {linkedVehicle.url && (
                   <a href={linkedVehicle.url} target="_blank" rel="noopener noreferrer" className="text-xs text-primary hover:underline flex items-center gap-1 mt-1">
                     <ExternalLink className="h-3 w-3" /> Ver anúncio
@@ -782,7 +864,15 @@ ${(lead as any).notes || "N/A"}
               <LeadField icon={<ArrowLeftRight className="h-3.5 w-3.5" />} label="Tem Troca" value={lead.hasTrade ? "Sim" : "Não"} />
             )}
             {lead.tradeVehicle && (
-              <LeadField icon={<Car className="h-3.5 w-3.5" />} label="Veículo Troca" value={`${lead.tradeVehicle} ${lead.tradeYear || ""} ${lead.tradeKm ? `- ${lead.tradeKm} km` : ""}`} />
+              <LeadField
+                icon={<Car className="h-3.5 w-3.5" />}
+                label="Veículo Troca"
+                value={[
+                  lead.tradeVehicle,
+                  lead.tradeYear && !String(lead.tradeVehicle).includes(String(lead.tradeYear)) ? lead.tradeYear : "",
+                  lead.tradeKm ? `${lead.tradeKm} km` : "",
+                ].filter(Boolean).join(" · ")}
+              />
             )}
             {lead.paymentMethod && <LeadField icon={<CreditCard className="h-3.5 w-3.5" />} label="Pagamento" value={lead.paymentMethod} />}
             {lead.downPayment && <LeadField icon={<DollarSign className="h-3.5 w-3.5" />} label="Entrada" value={lead.downPayment} />}
@@ -790,28 +880,28 @@ ${(lead as any).notes || "N/A"}
               <div className="mt-2 p-2.5 rounded-md bg-muted/50 border border-border">
                 <div className="flex items-center gap-1.5 mb-1.5">
                   <FileText className="h-3 w-3 text-muted-foreground" />
-                  <span className="text-[10px] text-muted-foreground uppercase tracking-wider font-semibold">Resumo da Conversa</span>
+                  <span className="text-[10px] text-muted-foreground uppercase tracking-wider font-semibold">Resumo da Triagem</span>
                 </div>
                 <p className="text-xs text-card-foreground leading-relaxed whitespace-pre-wrap">{(lead as any).notes}</p>
               </div>
             )}
           </div>
         ) : (
-          <p className="text-xs text-muted-foreground text-center py-3">Nenhum dado de lead coletado ainda. A IA coletará automaticamente durante a conversa.</p>
+          <p className="text-xs text-muted-foreground text-center py-3">Nenhum dado de lead coletado ainda. A IA preencherá automaticamente durante a triagem.</p>
         )}
       </div>
 
-      {/* ── LINHA DO TEMPO DO LEAD ── */}
+      {/* ── ANOTAÇÕES & HISTÓRICO DO LEAD ── */}
       <div className="p-4 border-t border-border shrink-0">
         <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2 flex items-center gap-1">
-          <ClipboardList className="h-3.5 w-3.5" /> Linha do Tempo
+          <ClipboardList className="h-3.5 w-3.5" /> Anotações & Histórico
         </h4>
         {/* Adicionar nota */}
         <div className="flex items-start gap-1.5 mb-3">
           <Textarea
             value={noteText}
             onChange={e => setNoteText(e.target.value)}
-            placeholder="Adicionar anotação..."
+            placeholder="Escrever anotação interna sobre o lead..."
             className="text-sm bg-input border-border min-h-[38px] flex-1"
           />
           <Button size="icon" className="h-9 w-9 shrink-0" disabled={!noteText.trim() || addNoteMutation.isPending}

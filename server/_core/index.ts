@@ -435,19 +435,12 @@ async function startServer() {
           externalId: whatsappMessageId,
         });
 
-        // CTWA: captura atribuição de anúncio Click-to-WhatsApp (usada pelo Meta CAPI)
-        if (msg.referral?.ctwa_clid && result.conversationId) {
+        // CTWA: captura atribuição de anúncio Click-to-WhatsApp (lead + metadata p/ Agente Principal)
+        if (msg.referral && result.conversationId) {
           try {
-            const { upsertLead } = await import("../db");
-            await upsertLead({
-              conversationId: result.conversationId,
-              phone,
-              ctwaId: msg.referral.ctwa_clid,
-              utmSource: "meta_ctwa",
-              utmCampaign: msg.referral.headline || msg.referral.source_id || undefined,
-              landingPage: msg.referral.source_url || undefined,
-            } as any);
-            console.log(`[Webhook] CTWA capturado: ctwa_clid=${msg.referral.ctwa_clid} (conversa ${result.conversationId})`);
+            const { captureCtwaReferral } = await import("../agentV2Runtime");
+            await captureCtwaReferral(result.conversationId, phone, msg.referral);
+            console.log(`[Webhook] CTWA capturado: ctwa_clid=${msg.referral.ctwa_clid || "-"} (conversa ${result.conversationId})`);
           } catch (err) {
             console.error("[Webhook] Erro ao salvar atribuição CTWA:", err);
           }

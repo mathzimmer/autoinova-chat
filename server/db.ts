@@ -1371,6 +1371,28 @@ export async function upsertLead(data: InsertLead) {
         updateData[key] = value;
       }
     }
+    // Limpeza de consistência da troca: evita sobrar ano/km de carro anterior (ex: "Compass 2022 2013")
+    if (updateData.hasTrade === false) {
+      updateData.tradeVehicle = null;
+      updateData.tradeYear = null;
+      updateData.tradeKm = null;
+      updateData.tradeYearInt = null;
+      updateData.tradeKmInt = null;
+    } else if (
+      typeof updateData.tradeVehicle === "string" &&
+      updateData.tradeVehicle.trim() &&
+      existing.tradeVehicle &&
+      updateData.tradeVehicle.trim().toLowerCase() !== existing.tradeVehicle.trim().toLowerCase()
+    ) {
+      if (updateData.tradeYear === undefined) {
+        updateData.tradeYear = null;
+        updateData.tradeYearInt = null;
+      }
+      if (updateData.tradeKm === undefined) {
+        updateData.tradeKm = null;
+        updateData.tradeKmInt = null;
+      }
+    }
     // Auto-calculate temperature when funnelStatus changes
     if (updateData.funnelStatus && typeof updateData.funnelStatus === "string") {
       updateData.temperature = calculateTemperature(updateData.funnelStatus);
