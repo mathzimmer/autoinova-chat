@@ -21,11 +21,43 @@ export const messageRouter = router({
   list: protectedProcedure
     .input(z.object({
       conversationId: z.number(),
-      limit: z.number().optional(),
+      limit: z.number().min(1).max(500).optional(),
+      beforeId: z.number().int().positive().optional(),
     }))
     .query(async ({ input, ctx }) => {
       await assertCanAccessConversation(ctx, input.conversationId);
-      return listMessages(input.conversationId, input.limit);
+      return listMessages(input.conversationId, input.limit ?? 80, input.beforeId);
+    }),
+
+  /** Busca mensagens dentro de uma conversa específica (texto + áudio transcrito) */
+  searchInConversation: protectedProcedure
+    .input(z.object({
+      conversationId: z.number(),
+      query: z.string().min(2).max(120),
+      limit: z.number().min(1).max(100).optional(),
+    }))
+    .query(async ({ input, ctx }) => {
+      await assertCanAccessConversation(ctx, input.conversationId);
+      const { searchMessagesInConversation } = await import("../db");
+      return searchMessagesInConversation(input.conversationId, input.query, input.limit ?? 40);
+    }),
+
+  /** Busca global em mensagens de todas as conversas acessíveis ao usuário */
+  searchGlobal: protectedProcedure
+    .input(z.object({
+      query: z.string().min(2).max(120),
+      limit: z.number().min(1).max(80).optional(),
+    }))
+    .query(async ({ input, ctx }) => {
+      const { searchMessagesGlobal, allowedInboxSourcesForMember } = await import("../db");
+      const { currentTeamMember } = await import("./_helpers");
+      const member = await currentTeamMember(ctx);
+      let allowedSources: string[] | null = null;
+      if (member && member.cargo === "vendedor") {
+        allowedSources = await allowedInboxSourcesForMember(member.id);
+        if (allowedSources.length === 0) return [];
+      }
+      return searchMessagesGlobal(input.query, { limit: input.limit ?? 30, allowedSources });
     }),
 
   /** Envia fotos de um veículo do estoque (URLs do JSON sincronizado) */

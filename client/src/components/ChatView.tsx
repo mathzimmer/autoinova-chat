@@ -8,7 +8,7 @@ import {
   Play, Pause, Mic, X, ImagePlus, Loader2, Clock, AlertTriangle,
   MessageSquareText, GitBranch, PauseCircle, List, Video, Smile,
   CornerUpLeft, Share2, Tag, AlarmClock, CalendarClock, StickyNote, UserSquare,
-  Plus, Trash2, Zap, Car, Sparkles,
+  Plus, Trash2, Zap, Car, Sparkles, Search,
 } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -165,9 +165,34 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
 
   const utils = trpc.useUtils();
 
+  // Paginação de mensagens (carrega 60 iniciais e expande sob demanda) + busca interna na conversa
+  const [msgLimit, setMsgLimit] = useState(60);
+  const [showChatSearch, setShowChatSearch] = useState(false);
+  const [chatSearchRaw, setChatSearchRaw] = useState("");
+  const [chatSearchQuery, setChatSearchQuery] = useState("");
+  const [highlightedMsgId, setHighlightedMsgId] = useState<number | null>(null);
+
+  useEffect(() => {
+    setMsgLimit(60);
+    setShowChatSearch(false);
+    setChatSearchRaw("");
+    setChatSearchQuery("");
+    setHighlightedMsgId(null);
+  }, [conversationId]);
+
+  useEffect(() => {
+    const t = setTimeout(() => setChatSearchQuery(chatSearchRaw.trim()), 250);
+    return () => clearTimeout(t);
+  }, [chatSearchRaw]);
+
+  const { data: chatSearchResults, isFetching: searchingChat } = trpc.message.searchInConversation.useQuery(
+    { conversationId, query: chatSearchQuery, limit: 30 },
+    { enabled: showChatSearch && chatSearchQuery.length >= 2 }
+  );
+
   const { data: conversation } = trpc.conversation.getById.useQuery(
     { id: conversationId },
-    { refetchInterval: 15000 }
+    { refetchInterval: 25000 }
   );
 
   // ── Copiloto do vendedor (por conversa) ──
@@ -179,17 +204,34 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
 
   const { data: activeFlowSession, refetch: refetchFlowSession } = trpc.flow.getActiveSession.useQuery(
     { conversationId },
-    { refetchInterval: 10000 }
+    { refetchInterval: 25000 }
   );
   const pauseFlowMutation = trpc.flow.pauseSession.useMutation({
     onSuccess: () => { toast.success("Fluxo pausado com sucesso"); refetchFlowSession(); },
     onError: () => toast.error("Erro ao pausar fluxo"),
   });
 
-  const { data: msgs, refetch: refetchMessages } = trpc.message.list.useQuery(
-    { conversationId },
-    { refetchInterval: 5000 }
+  const { data: msgs, refetch: refetchMessages, isFetching: fetchingMessages } = trpc.message.list.useQuery(
+    { conversationId, limit: msgLimit },
+    { refetchInterval: 15000 }
   );
+
+  const jumpToMessage = useCallback((msgId: number) => {
+    setHighlightedMsgId(msgId);
+    const tryScroll = () => {
+      const el = document.getElementById(`msg-${msgId}`);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+        setTimeout(() => setHighlightedMsgId((cur) => (cur === msgId ? null : cur)), 2500);
+        return true;
+      }
+      return false;
+    };
+    if (!tryScroll()) {
+      setMsgLimit((cur) => Math.min(500, Math.max(cur + 120, 240)));
+      setTimeout(tryScroll, 450);
+    }
+  }, []);
 
   // Última mensagem do CLIENTE — dispara/atualiza as sugestões do copiloto.
   const copilotLastMsg = msgs && msgs.length
@@ -894,6 +936,16 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
           </div>
         </div>
 
+        {/* ── Buscar nesta conversa ── */}
+        <Button
+          variant="ghost" size="icon"
+          className={`h-8 w-8 hover:bg-[#e9edef] ${showChatSearch ? "text-primary bg-[#e9edef]" : "text-[#54656f] hover:text-[#111b21]"}`}
+          title="Buscar mensagens nesta conversa"
+          onClick={() => setShowChatSearch((v) => !v)}
+        >
+          <Search className="h-4 w-4" />
+        </Button>
+
         {/* ── Ir para o lead ── */}
         <Button
           variant="ghost" size="icon"
@@ -1018,6 +1070,57 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
         {panelToggle}
       </div>
 
+      {/* ── Barra de busca dentro da conversa (pesquisa no histórico completo + áudios transcritos) ── */}
+      {showChatSearch && (
+        <div className="bg-card border-b border-border px-3 py-2 shrink-0 space-y-2">
+          <div className="flex items-center gap-2">
+            <Search className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+            <Input
+              autoFocus
+              value={chatSearchRaw}
+              onChange={(e) => setChatSearchRaw(e.target.value)}
+              placeholder="Buscar palavra, placa, modelo ou áudio transcrito nesta conversa..."
+              className="h-8 text-xs flex-1"
+            />
+            {searchingChat && <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground shrink-0" />}
+            <Button variant="ghost" size="icon" className="h-7 w-7 shrink-0" onClick={() => { setShowChatSearch(false); setChatSearchRaw(""); }}>
+              <X className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+          {chatSearchQuery.length >= 2 && (
+            <div className="max-h-44 overflow-y-auto divide-y divide-border/50 rounded-md border border-border/60 bg-background">
+              {(!chatSearchResults || chatSearchResults.length === 0) ? (
+                <p className="text-[11px] text-muted-foreground px-3 py-2 text-center">
+                  {searchingChat ? "Buscando..." : "Nenhuma mensagem encontrada com esse termo."}
+                </p>
+              ) : (
+                chatSearchResults.map((r: any) => {
+                  const txt = (r.metadata as any)?.transcribedText || r.content || "";
+                  return (
+                    <button
+                      key={r.id}
+                      type="button"
+                      onClick={() => jumpToMessage(r.id)}
+                      className="w-full text-left px-3 py-1.5 hover:bg-muted/60 transition-colors flex items-start justify-between gap-2"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <span className="text-[10px] font-semibold text-primary mr-1.5">
+                          {r.senderType === "customer" ? "Cliente" : r.senderType === "bot" ? "IA" : r.senderName || "Equipe"}
+                        </span>
+                        <span className="text-xs text-foreground line-clamp-1">{txt}</span>
+                      </div>
+                      <span className="text-[10px] text-muted-foreground shrink-0">
+                        {new Date(r.createdAt).toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" })} {horaBR(r.createdAt)}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* ── Messages area with WhatsApp background ── */}
       <div className="relative flex-1 bg-[#efeae2]">
         {/* Subtle texture overlay */}
@@ -1040,6 +1143,19 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
             </div>
           ) : (
             <div className="space-y-0.5">
+              {msgs.length >= msgLimit && msgLimit < 500 && (
+                <div className="flex justify-center pb-2">
+                  <button
+                    type="button"
+                    disabled={fetchingMessages}
+                    onClick={() => setMsgLimit((cur) => Math.min(500, cur + 80))}
+                    className="text-xs font-medium px-3 py-1 rounded-full bg-white/90 hover:bg-white text-[#54656f] shadow-xs border border-black/5 transition-colors inline-flex items-center gap-1.5"
+                  >
+                    {fetchingMessages && <Loader2 className="h-3 w-3 animate-spin" />}
+                    Carregar mensagens anteriores
+                  </button>
+                </div>
+              )}
               {msgs.map((msg, idx) => {
                 const prevMsg = idx > 0 ? msgs[idx - 1] : null;
                 const isFirstInGroup = !prevMsg || prevMsg.senderType !== msg.senderType ||
@@ -1055,6 +1171,10 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
                       </span>
                     </div>
                   )}
+                  <div
+                    id={`msg-${msg.id}`}
+                    className={highlightedMsgId === msg.id ? "rounded-lg ring-2 ring-primary/70 bg-primary/10 transition-all" : ""}
+                  >
                   <MessageBubble
                     key={msg.id}
                     message={msg}
@@ -1068,6 +1188,7 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
                     onReply={() => handleReply(msg)}
                     onForward={() => handleForward(msg)}
                   />
+                  </div>
                   </Fragment>
                 );
               })}

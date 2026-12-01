@@ -39,7 +39,13 @@ export default function ConversationList({ selectedId, onSelect, instance = "mat
 
   const { data: conversations, refetch } = trpc.conversation.list.useQuery(
     { status: statusFilter, search: debouncedSearch || undefined, searchContent: searchContent || undefined, instance, limit, archived: showArchived },
-    { refetchInterval: 10000 }
+    { refetchInterval: 20000 }
+  );
+
+  // Busca global de trechos exatos em mensagens (quando o ícone de busca em mensagens está ativo)
+  const { data: globalMessageHits, isFetching: searchingGlobalMsgs } = trpc.message.searchGlobal.useQuery(
+    { query: debouncedSearch, limit: 15 },
+    { enabled: searchContent && debouncedSearch.length >= 2 }
   );
 
   // Reseta a paginação ao trocar de fonte/filtro
@@ -108,7 +114,7 @@ export default function ConversationList({ selectedId, onSelect, instance = "mat
   const { data: teamMembers } = trpc.team.list.useQuery();
   const { data: teamMe } = trpc.teamAuth.me.useQuery();
   const { data: allLabels } = trpc.label.list.useQuery();
-  const { data: labelAssignments } = trpc.label.assignments.useQuery(undefined, { refetchInterval: 30000 });
+  const { data: labelAssignments } = trpc.label.assignments.useQuery(undefined, { refetchInterval: 60000 });
 
   // conversationId -> labels
   const convLabelMap = useMemo(() => {
@@ -464,6 +470,42 @@ export default function ConversationList({ selectedId, onSelect, instance = "mat
       {/* Conversation List - scrollable area takes remaining space */}
       <div className="flex-1 overflow-y-auto overflow-x-hidden min-h-0">
         <div className="p-1.5">
+          {/* Resultados exatos dentro das mensagens (busca global) */}
+          {searchContent && debouncedSearch.length >= 2 && (
+            <div className="mb-2 rounded-lg border border-primary/25 bg-primary/5 p-2 space-y-1">
+              <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-primary px-1">
+                <span>Mensagens encontradas ({(globalMessageHits || []).length})</span>
+                {searchingGlobalMsgs && <Loader2 className="h-3 w-3 animate-spin" />}
+              </div>
+              {(!globalMessageHits || globalMessageHits.length === 0) ? (
+                <p className="text-[11px] text-muted-foreground px-1 py-1">
+                  {searchingGlobalMsgs ? "Pesquisando no histórico..." : "Nenhum trecho encontrado com esse termo."}
+                </p>
+              ) : (
+                <div className="max-h-48 overflow-y-auto divide-y divide-border/40">
+                  {globalMessageHits.map((hit: any) => {
+                    const snippet = (hit.metadata as any)?.transcribedText || hit.content || "";
+                    return (
+                      <button
+                        key={`hit-${hit.id}`}
+                        type="button"
+                        onClick={() => onSelect(hit.conversationId)}
+                        className="w-full text-left px-1.5 py-1.5 hover:bg-background/80 rounded transition-colors"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-medium text-foreground truncate">{hit.contactName || hit.phone}</span>
+                          <span className="text-[10px] text-muted-foreground shrink-0">
+                            {new Date(hit.createdAt).toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" })}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-muted-foreground line-clamp-2 mt-0.5">{snippet}</p>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
           {filteredConversations.length === 0 ? (
             <div className="text-center py-12 text-muted-foreground">
               <MessageSquare className="h-10 w-10 mx-auto mb-3 opacity-30" />

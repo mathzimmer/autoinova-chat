@@ -125,17 +125,38 @@ export async function listConversations(filters?: {
   if (filters?.search) {
     const q = filters.search.trim();
     const digits = q.replace(/\D/g, "");
-    // ilike = case-insensitive (o "like" puro do Postgres não achava "Dela" ao digitar "dela")
-    const ors: any[] = [ilike(conversations.contactName, `%${q}%`)];
-    // Telefone: compara só dígitos, aceitando parte ou número inteiro (com ou sem máscara)
+    const pattern = `%${q}%`;
+    // Busca completa: nome, telefone (só dígitos), último preview, dados do lead (carro/troca/cidade/CPF)
+    const ors: any[] = [
+      ilike(conversations.contactName, pattern),
+      ilike(conversations.lastMessagePreview, pattern),
+    ];
     if (digits.length >= 3) {
       ors.push(sql`regexp_replace(${conversations.phone}, '[^0-9]', '', 'g') LIKE ${"%" + digits + "%"}`);
     } else {
-      ors.push(ilike(conversations.phone, `%${q}%`));
+      ors.push(ilike(conversations.phone, pattern));
     }
-    // Opcional: procura no conteúdo das mensagens (inclui áudio transcrito)
+    if (q.length >= 2) {
+      ors.push(sql`EXISTS (
+        SELECT 1 FROM ${leads} l
+        WHERE (l."conversationId" = ${conversations.id} OR l.id = ${conversations.leadId})
+          AND (
+            l."vehicleInterest" ILIKE ${pattern}
+            OR l."tradeVehicle" ILIKE ${pattern}
+            OR l.city ILIKE ${pattern}
+            OR l.notes ILIKE ${pattern}
+            OR l."utmCampaign" ILIKE ${pattern}
+            ${digits.length >= 4 ? sql`OR regexp_replace(COALESCE(l.cpf, ''), '[^0-9]', '', 'g') LIKE ${"%" + digits + "%"}` : sql``}
+          )
+      )`);
+    }
+    // Opcional: procura no conteúdo das mensagens (inclui áudio transcrito em metadata->>'transcribedText')
     if (filters.searchContent && q.length >= 2) {
-      ors.push(sql`EXISTS (SELECT 1 FROM ${messages} m WHERE m."conversationId" = ${conversations.id} AND m.content ILIKE ${"%" + q + "%"})`);
+      ors.push(sql`EXISTS (
+        SELECT 1 FROM ${messages} m
+        WHERE m."conversationId" = ${conversations.id}
+          AND (m.content ILIKE ${pattern} OR (m.metadata->>'transcribedText') ILIKE ${pattern})
+      )`);
     }
     conditions.push(or(...ors)!);
   }
@@ -957,17 +978,103 @@ export async function updateConversation(id: number, data: Partial<InsertConvers
 }
 
 // ─── Message Queries ───────────────────────────────────────────
-export async function listMessages(conversationId: number, limit = 500) {
+// Colunas leves para listagem/UI (omite `rawPayload` que guarda JSON cru gigante de webhook)
+const MESSAGE_LIGHT_COLS = {
+  id: messages.id,
+  conversationId: messages.conversationId,
+  content: messages.content,
+  senderType: messages.senderType,
+  senderName: messages.senderName,
+  messageType: messages.messageType,
+  status: messages.status,
+  metadata: messages.metadata,
+  externalId: messages.externalId,
+  deliveryError: messages.deliveryError,
+  direction: messages.direction,
+  instanceId: messages.instanceId,
+  instanceName: messages.instanceName,
+  createdAt: messages.createdAt,
+};
+
+export async function listMessages(conversationId: number, limit = 100, beforeId?: number) {
   const db = await getDb();
   if (!db) return [];
-  // Get the last N messages ordered by createdAt ascending
-  // Using subquery approach: get IDs of last N, then fetch in order
-  const result = await db.select().from(messages)
-    .where(eq(messages.conversationId, conversationId))
-    .orderBy(desc(messages.createdAt))
-    .limit(limit);
-  // Reverse to get chronological order
+  const safeLimit = Math.min(Math.max(limit || 100, 1), 500);
+  const conds: any[] = [eq(messages.conversationId, conversationId)];
+  if (beforeId && beforeId > 0) conds.push(lt(messages.id, beforeId));
+  const result = await db.select(MESSAGE_LIGHT_COLS).from(messages)
+    .where(and(...conds))
+    .orderBy(desc(messages.id))
+    .limit(safeLimit);
   return result.reverse();
+}
+
+/** Busca mensagens dentro de UMA conversa (inclui texto normal e áudio transcrito). */
+export async function searchMessagesInConversation(conversationId: number, query: string, limit = 40) {
+  const db = await getDb();
+  if (!db) return [];
+  const q = query.trim();
+  if (q.length < 2) return [];
+  const pattern = `%${q}%`;
+  const rows = await db.select(MESSAGE_LIGHT_COLS).from(messages)
+    .where(and(
+      eq(messages.conversationId, conversationId),
+      or(
+        ilike(messages.content, pattern),
+        sql`(${messages.metadata}->>'transcribedText') ILIKE ${pattern}`,
+      )!,
+    ))
+    .orderBy(desc(messages.id))
+    .limit(Math.min(Math.max(limit, 1), 100));
+  return rows;
+}
+
+/** Busca GLOBAL em mensagens de todas as conversas (inclui áudios transcritos). */
+export async function searchMessagesGlobal(query: string, opts?: { limit?: number; allowedSources?: string[] | null }) {
+  const db = await getDb();
+  if (!db) return [];
+  const q = query.trim();
+  if (q.length < 2) return [];
+  const pattern = `%${q}%`;
+  const maxRows = Math.min(Math.max(opts?.limit ?? 40, 1), 100);
+
+  const rows = await db.select({
+    id: messages.id,
+    conversationId: messages.conversationId,
+    content: messages.content,
+    senderType: messages.senderType,
+    senderName: messages.senderName,
+    messageType: messages.messageType,
+    metadata: messages.metadata,
+    createdAt: messages.createdAt,
+    contactName: conversations.contactName,
+    phone: conversations.phone,
+    channel: conversations.channel,
+    instanceName: conversations.instanceName,
+    archived: conversations.archived,
+  })
+    .from(messages)
+    .innerJoin(conversations, eq(conversations.id, messages.conversationId))
+    .where(and(
+      eq(conversations.archived, false),
+      or(
+        ilike(messages.content, pattern),
+        sql`(${messages.metadata}->>'transcribedText') ILIKE ${pattern}`,
+      )!,
+    ))
+    .orderBy(desc(messages.id))
+    .limit(opts?.allowedSources ? maxRows * 4 : maxRows);
+
+  if (!opts?.allowedSources) return rows;
+  const allowed = new Set(opts.allowedSources);
+  const filtered = rows.filter((r) => {
+    if (r.channel === "evolution" && r.instanceName) return allowed.has(r.instanceName);
+    if (r.channel === "zernio" && r.instanceName) return allowed.has(`zernio:${r.instanceName}`);
+    if (r.channel === "whatsapp" && r.instanceName) return allowed.has(`official:${r.instanceName}`);
+    if (r.channel === "instagram") return allowed.has("instagram") || (r.instanceName ? allowed.has(`ig:${r.instanceName}`) : false);
+    return allowed.has("matriz");
+  });
+  return filtered.slice(0, maxRows);
 }
 
 export async function createMessage(data: InsertMessage) {
@@ -2910,14 +3017,29 @@ export async function listContacts(opts?: { search?: string; tag?: string; sourc
       conditions.push(eq(contacts.createdByInstance, opts.createdByInstance));
     }
   }
-  if (opts?.search) {
-    conditions.push(
-      or(
-        like(contacts.name, `%${opts.search}%`),
-        like(contacts.phone, `%${opts.search}%`),
-        like(contacts.email, `%${opts.search}%`)
-      )!
-    );
+  if (opts?.search && opts.search.trim()) {
+    const q = opts.search.trim();
+    const pattern = `%${q}%`;
+    const digits = q.replace(/\D/g, "");
+    const ors: any[] = [
+      ilike(contacts.name, pattern),
+      ilike(contacts.email, pattern),
+      ilike(contacts.city, pattern),
+      ilike(contacts.notes, pattern),
+      ilike(contacts.purchasedVehicle, pattern),
+      sql`COALESCE(${contacts.tags}::text, '') ILIKE ${pattern}`,
+    ];
+    if (digits.length >= 3) {
+      ors.push(sql`regexp_replace(${contacts.phone}, '[^0-9]', '', 'g') LIKE ${"%" + digits + "%"}`);
+      ors.push(sql`regexp_replace(COALESCE(${contacts.cpf}, ''), '[^0-9]', '', 'g') LIKE ${"%" + digits + "%"}`);
+    } else {
+      ors.push(ilike(contacts.phone, pattern));
+    }
+    conditions.push(or(...ors)!);
+  }
+  if (opts?.tag) {
+    // Filtra tag direto no SQL (antes de LIMIT/OFFSET) para paginação e total ficarem exatos
+    conditions.push(sql`COALESCE(${contacts.tags}, '[]'::jsonb) @> ${JSON.stringify([opts.tag])}::jsonb`);
   }
   if (opts?.source) {
     conditions.push(eq(contacts.source, opts.source as any));
@@ -2925,20 +3047,17 @@ export async function listContacts(opts?: { search?: string; tag?: string; sourc
   // Filter contacts that participated in campaigns
   if (opts?.campaignParticipant) {
     conditions.push(
-      sql`${contacts.id} IN (SELECT DISTINCT contactId FROM campaignDispatches)`
+      sql`${contacts.id} IN (SELECT DISTINCT "contactId" FROM "campaignDispatches")`
     );
   }
   const where = and(...conditions);
+  const safeLimit = Math.min(Math.max(opts?.limit || 50, 1), 200);
+  const safeOffset = Math.max(opts?.offset || 0, 0);
   const [rows, countResult] = await Promise.all([
-    db.select().from(contacts).where(where).orderBy(desc(contacts.createdAt)).limit(opts?.limit || 50).offset(opts?.offset || 0),
+    db.select().from(contacts).where(where).orderBy(desc(contacts.createdAt)).limit(safeLimit).offset(safeOffset),
     db.select({ count: sql<number>`count(*)` }).from(contacts).where(where),
   ]);
-  // Filter by tag in JS (JSON column)
-  let filtered = rows;
-  if (opts?.tag) {
-    filtered = rows.filter(c => c.tags && (c.tags as string[]).includes(opts.tag!));
-  }
-  return { contacts: filtered, total: Number(countResult[0]?.count || 0) };
+  return { contacts: rows, total: Number(countResult[0]?.count || 0) };
 }
 
 export async function getContactById(id: number) {

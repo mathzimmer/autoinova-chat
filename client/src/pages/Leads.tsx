@@ -211,12 +211,20 @@ export default function Leads() {
     return opts;
   }, [evoInstances, zernioInst, officialInst]);
   const [searchQuery, setSearchQuery] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [page, setPage] = useState(0);
+  const [pageSize, setPageSize] = useState(30);
   const [expandedLeadId, setExpandedLeadId] = useState<number | null>(null);
   const [editingLead, setEditingLead] = useState<LeadWithDetails | null>(null);
   const [editForm, setEditForm] = useState<Record<string, any>>({});
   const [summaryTab, setSummaryTab] = useState<"full" | "daily">("full");
   const [showFilters, setShowFilters] = useState(false);
   const [, setLocation] = useLocation();
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(searchQuery.trim()), 300);
+    return () => clearTimeout(t);
+  }, [searchQuery]);
 
   const [answeredFilter, setAnsweredFilter] = useState("all"); // all | unanswered | answered
   const [pendingOpenLead, setPendingOpenLead] = useState<{ id?: number; phone?: string } | null>(() => {
@@ -227,25 +235,9 @@ export default function Leads() {
   });
   const [scope, setScope] = useState<"leads" | "notlead">("leads");
   const { data: leadsRaw, refetch } = trpc.lead.listWithDetails.useQuery(
-    { status: statusFilter, discarded: scope === "notlead" },
-    { refetchInterval: 10000, placeholderData: keepPreviousData }
+    { status: statusFilter, discarded: scope === "notlead", search: debouncedSearch.length >= 2 ? debouncedSearch : undefined, limit: 300 },
+    { refetchInterval: 30000, placeholderData: keepPreviousData }
   );
-
-  // Abre automaticamente o lead vindo do inbox (?lead= ou ?phone=)
-  useEffect(() => {
-    if (!pendingOpenLead || !leadsRaw) return;
-    const list = leadsRaw as any[];
-    const alvo = pendingOpenLead.id
-      ? list.find((l) => l.id === pendingOpenLead.id)
-      : list.find((l) => (l.phone || "").replace(/\D/g, "").endsWith((pendingOpenLead.phone || "").replace(/\D/g, "").slice(-10)));
-    if (alvo) {
-      setExpandedLeadId(alvo.id);
-      setPendingOpenLead(null);
-      setTimeout(() => {
-        document.getElementById(`lead-${alvo.id}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
-      }, 150);
-    }
-  }, [pendingOpenLead, leadsRaw]);
 
   const setIsLead = trpc.lead.setIsLead.useMutation({
     onSuccess: () => { toast.success("Voltou a ser lead"); refetch(); },
@@ -353,15 +345,31 @@ export default function Leads() {
       });
     }
 
-    // Search
+    // Search completo: nome, telefone (só dígitos), CPF, cidade, veículo, troca, notas e anúncio
     if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
-      filtered = filtered.filter((l) => {
-        const name = (l.name || l.conversation?.contactName || "").toLowerCase();
-        const phone = formatPhone(l.phone);
-        const vehicle = (l.vehicleInterest || "").toLowerCase();
+      const q = searchQuery.trim().toLowerCase();
+      const qDigits = q.replace(/\D/g, "");
+      filtered = filtered.filter((l: any) => {
+        const name = (l.fullName || l.name || l.conversation?.contactName || "").toLowerCase();
+        const phoneRaw = String(l.phone || "").replace(/\D/g, "");
+        const phoneFmt = formatPhone(l.phone).toLowerCase();
+        const cpfRaw = String(l.cpf || "").replace(/\D/g, "");
+        const lv = l.linkedVehicle;
+        const vehicle = `${l.vehicleInterest || ""} ${lv ? `${lv.brand || ""} ${lv.model || ""} ${lv.year || ""}` : ""}`.toLowerCase();
+        const trade = `${l.tradeVehicle || ""} ${l.tradeYear || ""}`.toLowerCase();
         const city = (l.city || "").toLowerCase();
-        return name.includes(q) || phone.includes(q) || vehicle.includes(q) || city.includes(q);
+        const notes = (l.notes || "").toLowerCase();
+        const campaign = (l.utmCampaign || "").toLowerCase();
+        return (
+          name.includes(q) ||
+          phoneFmt.includes(q) ||
+          (qDigits.length >= 3 && (phoneRaw.includes(qDigits) || cpfRaw.includes(qDigits))) ||
+          vehicle.includes(q) ||
+          trade.includes(q) ||
+          city.includes(q) ||
+          notes.includes(q) ||
+          campaign.includes(q)
+        );
       });
     }
 
@@ -393,6 +401,36 @@ export default function Leads() {
 
     return filtered;
   }, [leadsRaw, searchQuery, funnelFilter, tempFilter, originFilter, instanceFilter, attendantFilter, dateFilter, creditFilter, answeredFilter, colName, colPhone, colVehicle, sortField, sortDir]);
+
+  // Paginação na lista de leads (evita renderizar centenas de cards pesados de uma vez)
+  const totalPages = Math.max(1, Math.ceil(leads.length / pageSize));
+  const safePage = Math.min(page, totalPages - 1);
+  const pagedLeads = useMemo(
+    () => leads.slice(safePage * pageSize, (safePage + 1) * pageSize),
+    [leads, safePage, pageSize]
+  );
+
+  useEffect(() => {
+    setPage(0);
+  }, [debouncedSearch, funnelFilter, tempFilter, originFilter, instanceFilter, attendantFilter, dateFilter, creditFilter, answeredFilter, colName, colPhone, colVehicle, scope, statusFilter, pageSize]);
+
+  // Abre automaticamente o lead vindo do inbox (?lead= ou ?phone=) — pula para a página correta
+  useEffect(() => {
+    if (!pendingOpenLead || !leads.length) return;
+    const idx = pendingOpenLead.id
+      ? leads.findIndex((l) => l.id === pendingOpenLead.id)
+      : leads.findIndex((l) => (l.phone || "").replace(/\D/g, "").endsWith((pendingOpenLead.phone || "").replace(/\D/g, "").slice(-10)));
+    if (idx >= 0) {
+      const alvo = leads[idx];
+      const targetPage = Math.floor(idx / pageSize);
+      if (targetPage !== page) setPage(targetPage);
+      setExpandedLeadId(alvo.id);
+      setPendingOpenLead(null);
+      setTimeout(() => {
+        document.getElementById(`lead-${alvo.id}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+      }, 200);
+    }
+  }, [pendingOpenLead, leads, pageSize, page]);
 
   // ─── Copy functions ──────────────────────────────────────────
   function copyLeadInfo(lead: LeadWithDetails) {
@@ -585,7 +623,7 @@ export default function Leads() {
           <div className="relative w-full sm:w-64">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
             <Input
-              placeholder="Buscar nome, telefone, veículo..."
+              placeholder="Buscar nome, tel, CPF, carro, troca, cidade..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="pl-9 h-9"
@@ -792,7 +830,7 @@ export default function Leads() {
               </select>
               <div className="text-muted-foreground font-semibold uppercase text-right">Ações</div>
             </div>
-          {leads.map((lead) => {
+          {pagedLeads.map((lead) => {
             const isExpanded = expandedLeadId === lead.id;
             const displayName = lead.name || lead.conversation?.contactName || "Sem nome";
             const displayPhone = formatPhone(lead.phone);
@@ -1064,6 +1102,33 @@ export default function Leads() {
             );
           })}
           </div>
+          {leads.length > pageSize && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 border-t border-border bg-muted/20 text-xs">
+              <span className="text-muted-foreground">
+                Mostrando <b>{safePage * pageSize + 1}</b>–<b>{Math.min((safePage + 1) * pageSize, leads.length)}</b> de <b>{leads.length}</b>
+              </span>
+              <div className="flex items-center gap-2">
+                <select
+                  value={pageSize}
+                  onChange={(e) => setPageSize(Number(e.target.value))}
+                  className="h-7 px-2 rounded border border-border bg-background text-xs"
+                >
+                  <option value={30}>30 / pág</option>
+                  <option value={50}>50 / pág</option>
+                  <option value={100}>100 / pág</option>
+                </select>
+                <Button size="sm" variant="outline" className="h-7 px-2.5 text-xs" disabled={safePage === 0} onClick={() => setPage((p) => Math.max(0, p - 1))}>
+                  Anterior
+                </Button>
+                <span className="text-muted-foreground">
+                  {safePage + 1} / {totalPages}
+                </span>
+                <Button size="sm" variant="outline" className="h-7 px-2.5 text-xs" disabled={safePage >= totalPages - 1} onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}>
+                  Próxima
+                </Button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -1578,7 +1643,7 @@ function IntelligencePanel() {
   const { data: instances } = trpc.evolution.listInstances.useQuery();
   const { data: rows, isLoading } = trpc.lead.intelligence.useQuery(
     { source, sinceDays },
-    { refetchInterval: 20000 }
+    { refetchInterval: 45000 }
   );
   const analyzeBulk = trpc.lead.analyzeBulk.useMutation({
     onSuccess: (r) => { toast.success(`${r.analyzed} conversa(s) analisada(s)`); utils.lead.intelligence.invalidate(); },

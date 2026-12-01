@@ -241,21 +241,50 @@ export const leadRouter = router({
 
   /** List leads with conversation data, vehicle, agent, and latest summary preview */
   listWithDetails: protectedProcedure
-    .input(z.object({ status: z.string().optional(), discarded: z.boolean().optional() }).optional())
+    .input(z.object({
+      status: z.string().optional(),
+      discarded: z.boolean().optional(),
+      search: z.string().optional(),
+      limit: z.number().min(1).max(500).optional(),
+    }).optional())
     .query(async ({ input, ctx }) => {
       const db = await getDb();
       if (!db) return [];
       const { leads: leadsTable, conversations: convsTable, leadSummaries: summariesTable, vehicles: vehiclesTable, teamMembers: membersTable, sellerAssignments: assignmentsTable, sellers: sellersTable, rescueAttempts: rescueTable } = await import("../../drizzle/schema");
-      const { eq, desc, inArray, and: andOp } = await import("drizzle-orm");
+      const { eq, desc, inArray, and: andOp, or: orOp, ilike, sql: sqlOp } = await import("drizzle-orm");
 
       // discarded=true → aba "Não é lead" (isLead=false); senão só os leads reais
-      const leadScope = eq(leadsTable.isLead, input?.discarded ? false : true);
-      let allLeads;
+      const whereConds: any[] = [eq(leadsTable.isLead, input?.discarded ? false : true)];
       if (input?.status && input.status !== "all" && !input?.discarded) {
-        allLeads = await db.select().from(leadsTable).where(andOp(eq(leadsTable.status, input.status as any), leadScope)).orderBy(desc(leadsTable.updatedAt));
-      } else {
-        allLeads = await db.select().from(leadsTable).where(leadScope).orderBy(desc(leadsTable.updatedAt));
+        whereConds.push(eq(leadsTable.status, input.status as any));
       }
+      if (input?.search && input.search.trim().length >= 2) {
+        const q = input.search.trim();
+        const pattern = `%${q}%`;
+        const digits = q.replace(/\D/g, "");
+        const ors: any[] = [
+          ilike(leadsTable.name, pattern),
+          ilike(leadsTable.fullName, pattern),
+          ilike(leadsTable.vehicleInterest, pattern),
+          ilike(leadsTable.tradeVehicle, pattern),
+          ilike(leadsTable.city, pattern),
+          ilike(leadsTable.notes, pattern),
+          ilike(leadsTable.utmCampaign, pattern),
+          ilike(leadsTable.email, pattern),
+        ];
+        if (digits.length >= 3) {
+          ors.push(sqlOp`regexp_replace(${leadsTable.phone}, '[^0-9]', '', 'g') LIKE ${"%" + digits + "%"}`);
+          ors.push(sqlOp`regexp_replace(COALESCE(${leadsTable.cpf}, ''), '[^0-9]', '', 'g') LIKE ${"%" + digits + "%"}`);
+        } else {
+          ors.push(ilike(leadsTable.phone, pattern));
+        }
+        whereConds.push(orOp(...ors)!);
+      }
+      const safeLimit = Math.min(Math.max(input?.limit ?? 300, 1), 500);
+      let allLeads = await db.select().from(leadsTable)
+        .where(andOp(...whereConds))
+        .orderBy(desc(leadsTable.updatedAt))
+        .limit(safeLimit);
       if (allLeads.length === 0) return [];
 
       // Batch fetch conversations, summaries, vehicles, team members
@@ -293,75 +322,42 @@ export const leadRouter = router({
         );
         if (allLeads.length === 0) return [];
       }
-      // ── Não respondidos + tempo de resposta ──────────────────────────────────
-      // Decidido pela ORDEM REAL das mensagens (não por colunas de timestamp, que
-      // podem vir de fusos/fontes diferentes): se a última mensagem da conversa é
-      // do CLIENTE e não houve resposta depois → está aguardando.
-      const waitingByLead = new Map<number, number>();   // leadId → desde quando aguarda (epoch ms)
+      // ── Não respondidos (O(1) por conversa via DISTINCT ON, sem baixar 30 dias de mensagens!) ──
+      // Se a última mensagem não-interna da conversa é do CLIENTE → está aguardando resposta.
+      const waitingByLead = new Map<number, number>();
       const avgRespByLead = new Map<number, number>();
       try {
-        const { messages: msgsT } = await import("../../drizzle/schema");
-        const { gte: gteM } = await import("drizzle-orm");
-        // Só conversas com atividade recente (limita o peso da consulta)
         const since30ms = Date.now() - 30 * 24 * 60 * 60 * 1000;
-        const activeConvs = leadConvs.filter(c => Number(c.lastMessageAt || 0) >= since30ms).slice(0, 800);
+        const activeConvs = leadConvs.filter(c => Number(c.lastMessageAt || 0) >= since30ms).slice(0, 400);
         const convIdsForResp = activeConvs.map(c => c.id);
         if (convIdsForResp.length) {
-          const since30 = new Date(since30ms);
-          const rows = await db.select({
-            conversationId: msgsT.conversationId, senderType: msgsT.senderType, createdAt: msgsT.createdAt,
-          }).from(msgsT)
-            .where(andOp(inArray(msgsT.conversationId, convIdsForResp), gteM(msgsT.createdAt, since30)))
-            .orderBy(msgsT.createdAt);
-
           const convToLead = new Map<number, number>();
-          for (const c of activeConvs) if (c.leadId != null) convToLead.set(c.id, c.leadId);
-
-          // Última do cliente x última resposta (atendente OU IA) por conversa
-          const lastCustAt = new Map<number, number>();
-          const lastReplyAt = new Map<number, number>();
-          // Tempo de resposta: pares (cliente → próxima resposta humana)
-          const acc = new Map<number, { sum: number; n: number }>();
-          const pendingByConv = new Map<number, number>();
-
-          for (const m of rows) {
-            const leadId = convToLead.get(m.conversationId);
-            if (leadId == null) continue;
-            const t = new Date(m.createdAt as any).getTime();
-            if (m.senderType === "customer") {
-              lastCustAt.set(m.conversationId, t);
-              if (!pendingByConv.has(m.conversationId)) pendingByConv.set(m.conversationId, t);
-            } else if (m.senderType === "agent" || m.senderType === "bot") {
-              lastReplyAt.set(m.conversationId, t);
-              if (m.senderType === "agent") {
-                const started = pendingByConv.get(m.conversationId);
-                if (started != null) {
-                  const a = acc.get(leadId) || { sum: 0, n: 0 };
-                  a.sum += (t - started) / 1000; a.n += 1;
-                  acc.set(leadId, a);
-                }
-              }
-              pendingByConv.delete(m.conversationId);
-            }
-          }
-          for (const [leadId, a] of Array.from(acc)) if (a.n > 0) avgRespByLead.set(leadId, Math.round(a.sum / a.n));
-
-          // Marca quem está aguardando. waitingSince usa lastCustomerMessageAt
-          // (epoch absoluto) para a conta de "há quanto tempo" ficar correta.
+          const convById = new Map<number, any>();
           for (const c of activeConvs) {
-            if (c.leadId == null) continue;
-            const lc = lastCustAt.get(c.id);
-            if (!lc) continue;
-            const lr = lastReplyAt.get(c.id) || 0;
-            if (lc > lr) {
-              const since = Number((c as any).lastCustomerMessageAt || 0) || Number(c.lastMessageAt || 0);
-              if (!since) continue;
-              const cur = waitingByLead.get(c.leadId) || 0;
-              if (!cur || since < cur) waitingByLead.set(c.leadId, since); // espera mais antiga
-            }
+            if (c.leadId != null) convToLead.set(c.id, c.leadId);
+            convById.set(c.id, c);
+          }
+          const lastMsgRes: any = await db.execute(sqlOp`
+            SELECT DISTINCT ON ("conversationId") "conversationId", "senderType", "createdAt"
+            FROM messages
+            WHERE "conversationId" IN (${sqlOp.join(convIdsForResp.map((id) => sqlOp`${id}`), sqlOp`, `)})
+              AND "senderType" <> 'internal'
+            ORDER BY "conversationId", id DESC
+          `);
+          const lastRows: any[] = Array.isArray(lastMsgRes) ? lastMsgRes : (lastMsgRes?.rows || []);
+          for (const row of lastRows) {
+            if (row.senderType !== "customer") continue;
+            const convId = Number(row.conversationId);
+            const leadId = convToLead.get(convId);
+            const c = convById.get(convId);
+            if (leadId == null || !c) continue;
+            const since = Number((c as any).lastCustomerMessageAt || 0) || Number(c.lastMessageAt || 0) || new Date(row.createdAt).getTime();
+            if (!since) continue;
+            const cur = waitingByLead.get(leadId) || 0;
+            if (!cur || since < cur) waitingByLead.set(leadId, since);
           }
         }
-      } catch (e) { console.error("[Leads] tempo de resposta:", e); }
+      } catch (e) { console.error("[Leads] última mensagem por conversa:", e); }
 
       // JÁ É CLIENTE? Quantas compras a pessoa já fez (oportunidades ganhas).
       // Serve para o vendedor ver de cara que aquele contato já comprou antes.

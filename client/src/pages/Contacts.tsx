@@ -1,4 +1,5 @@
-import { useState, useCallback, useRef } from "react";
+import { useState, useCallback, useRef, useEffect } from "react";
+import { keepPreviousData } from "@tanstack/react-query";
 import { normalizePhone } from "@shared/phone";
 import { maskCpf } from "@shared/lgpd";
 import { trpc } from "@/lib/trpc";
@@ -89,6 +90,11 @@ export default function ContactsPage() {
 
   // State
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(search.trim()), 300);
+    return () => clearTimeout(t);
+  }, [search]);
   const [selectedTag, setSelectedTag] = useState<string>("");
   const [selectedSource, setSelectedSource] = useState<string>("");
   const [page, setPage] = useState(0);
@@ -184,16 +190,19 @@ export default function ContactsPage() {
   };
 
   // Queries
-  const contactsQuery = trpc.contact.list.useQuery({
-    search: search || undefined,
-    tag: selectedTag || undefined,
-    source: selectedSource || undefined,
-    kind: selectedKind || undefined,
-    createdByInstance: selectedInstance || undefined,
-    limit: pageSize,
-    offset: page * pageSize,
-    campaignParticipant: filterByCampaign === "active" ? true : undefined,
-  });
+  const contactsQuery = trpc.contact.list.useQuery(
+    {
+      search: debouncedSearch || undefined,
+      tag: selectedTag || undefined,
+      source: selectedSource || undefined,
+      kind: selectedKind || undefined,
+      createdByInstance: selectedInstance || undefined,
+      limit: pageSize,
+      offset: page * pageSize,
+      campaignParticipant: filterByCampaign === "active" ? true : undefined,
+    },
+    { placeholderData: keepPreviousData }
+  );
   const tagsQuery = trpc.contact.tags.useQuery();
   const templatesQuery = trpc.whatsappTemplate.list.useQuery();
   const templatesConfigured = trpc.whatsappTemplate.isConfigured.useQuery();
@@ -537,7 +546,7 @@ export default function ContactsPage() {
             <div className="relative flex-1">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
               <Input
-                placeholder="Buscar por nome, telefone ou email..."
+                placeholder="Buscar por nome, telefone, CPF, cidade, e-mail, veículo ou tag..."
                 value={search}
                 onChange={e => { setSearch(e.target.value); setPage(0); }}
                 className="pl-9"

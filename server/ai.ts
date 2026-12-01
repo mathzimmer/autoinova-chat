@@ -869,7 +869,7 @@ export function parseShownFromSearchText(text: string): ShownVehicle[] {
 
 export async function processAIMessage(
   conversation: Conversation,
-  recentMessages: Message[],
+  recentMessages: (Omit<Message, "rawPayload"> & { rawPayload?: unknown })[],
   customerMessage: string,
   options?: { flowPrompt?: string; flowInstruction?: string; agentId?: number | null; onlyTools?: string[] }
 ): Promise<{ response: string; leadData: Record<string, unknown> | null; interactiveMessages?: InteractiveMessage[] }> {
