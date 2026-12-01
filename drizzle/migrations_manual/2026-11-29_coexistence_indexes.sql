@@ -23,7 +23,7 @@ CREATE INDEX IF NOT EXISTS idx_conversations_platform_user
 
 -- 3. Fluxos, Notificações, Campanhas e Auditoria
 CREATE INDEX IF NOT EXISTS idx_chat_flow_sessions_conv_status
-  ON "chatFlowSessions" ("conversationId", "status");
+  ON "chatFlowSessions" ("conversationId", "sessionStatus");
 
 CREATE INDEX IF NOT EXISTS idx_team_notifications_user_read
   ON "teamNotifications" ("userId", "read", "createdAt" DESC);
