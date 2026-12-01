@@ -1319,3 +1319,21 @@ export const knowledgeBase = pgTable("knowledgeBase", {
 export type KnowledgeBase = typeof knowledgeBase.$inferSelect;
 export type InsertKnowledgeBase = typeof knowledgeBase.$inferInsert;
 
+// Caixa de entrada persistente (WAL) para webhooks oficiais da Meta (Coexistência à prova de perda)
+export const whatsappWebhookInbox = pgTable("whatsappWebhookInbox", {
+  id:            serial("id").primaryKey(),
+  phoneNumberId: varchar("phoneNumberId", { length: 64 }),
+  field:         varchar("field", { length: 64 }).default("unknown").notNull(),
+  eventCount:    integer("eventCount").default(1).notNull(),
+  payload:       jsonb("payload").notNull(),
+  status:        varchar("status", { length: 20 }).default("pending").notNull(), // pending | done | failed
+  attempts:      integer("attempts").default(0).notNull(),
+  lastError:     text("lastError"),
+  receivedAt:    timestamp("receivedAt").defaultNow().notNull(),
+  processedAt:   timestamp("processedAt"),
+});
+
+export type WhatsappWebhookInbox = typeof whatsappWebhookInbox.$inferSelect;
+export type InsertWhatsappWebhookInbox = typeof whatsappWebhookInbox.$inferInsert;
+
+

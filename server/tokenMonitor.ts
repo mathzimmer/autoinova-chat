@@ -20,6 +20,7 @@ const CHECK_INTERVAL_MS = 30 * 60 * 1000; // 30 minutes
 export type TokenStatus = {
   name: string;
   envVar: string;
+  phoneNumberId?: string;
   status: "ok" | "failed" | "not_configured";
   message: string;
   lastCheckedAt: number;
@@ -33,6 +34,20 @@ let checkTimer: ReturnType<typeof setInterval> | null = null;
  * Check WhatsApp System User Token health
  */
 async function checkWhatsAppToken(): Promise<TokenStatus> {
+  // Se a Matriz (.env) estiver desativada, não gera falso alarme de token antigo
+  try {
+    const { isMatrizActive } = await import("./matrizConfig");
+    if (!(await isMatrizActive())) {
+      return {
+        name: "WhatsApp Matriz (.env)",
+        envVar: "WHATSAPP_PHONE_NUMBER_ID",
+        status: "not_configured",
+        message: "Matriz desativada (usando Números Oficiais em Coexistência)",
+        lastCheckedAt: Date.now(),
+      };
+    }
+  } catch { /* fallback */ }
+
   const token = process.env.WHATSAPP_SYSTEM_USER_TOKEN || process.env.WHATSAPP_ACCESS_TOKEN;
   const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
   const envVar = process.env.WHATSAPP_SYSTEM_USER_TOKEN
@@ -141,34 +156,107 @@ async function checkMetaAdsToken(): Promise<TokenStatus> {
   }
 }
 
+/** Verifica a saúde do token de CADA número oficial ativo cadastrado em Coexistência. */
+async function checkOfficialNumbersTokens(): Promise<TokenStatus[]> {
+  try {
+    const { listWhatsappNumbers } = await import("./whatsappMultiNumber");
+    const nums = await listWhatsappNumbers();
+    const active = (nums || []).filter((n: any) => n.isActive);
+    const fallbackToken = process.env.WHATSAPP_SYSTEM_USER_TOKEN || process.env.WHATSAPP_ACCESS_TOKEN;
+
+    const checks = await Promise.all(active.map(async (n: any): Promise<TokenStatus> => {
+      const label = `Coexistência: ${n.displayName || n.phoneDisplay || n.phoneNumberId}`;
+      const tok = n.accessToken || fallbackToken;
+      if (!tok) {
+        return {
+          name: label,
+          envVar: `official:${n.phoneNumberId}`,
+          phoneNumberId: String(n.phoneNumberId),
+          status: "failed",
+          message: "Sem token configurado neste número nem no .env",
+          lastCheckedAt: Date.now(),
+        };
+      }
+      try {
+        const resp = await axios.get(`${WHATSAPP_API_URL}/${n.phoneNumberId}`, {
+          headers: { Authorization: `Bearer ${tok}` },
+          timeout: 10000,
+        });
+        const displayPhone = resp.data?.display_phone_number || n.phoneDisplay || "OK";
+        const quality = resp.data?.quality_rating || "N/A";
+        return {
+          name: label,
+          envVar: `official:${n.phoneNumberId}`,
+          phoneNumberId: String(n.phoneNumberId),
+          status: "ok",
+          message: `${displayPhone} | Qualidade: ${quality}`,
+          lastCheckedAt: Date.now(),
+        };
+      } catch (error: any) {
+        const errCode = error?.response?.data?.error?.code;
+        const errMsg = error?.response?.data?.error?.message || error.message;
+        const statusCode = error?.response?.status;
+        const msg = (statusCode === 401 || errCode === 190)
+          ? "Token expirado ou inválido — gere novo token permanente no Meta Business Manager."
+          : `Erro ${statusCode || "?"}: ${errMsg}`;
+        return {
+          name: label,
+          envVar: `official:${n.phoneNumberId}`,
+          phoneNumberId: String(n.phoneNumberId),
+          status: "failed",
+          message: msg,
+          lastCheckedAt: Date.now(),
+        };
+      }
+    }));
+    return checks;
+  } catch {
+    return [];
+  }
+}
+
 /**
- * Run all token health checks and notify owner on failures
+ * Run all token health checks and notify owner + admins on failures
  */
 export async function runTokenHealthCheck(): Promise<TokenStatus[]> {
   console.log("[TokenMonitor] Running health check...");
 
-  const results = await Promise.all([
+  const [matrizRes, metaAdsRes, officialRes] = await Promise.all([
     checkWhatsAppToken(),
     checkMetaAdsToken(),
+    checkOfficialNumbersTokens(),
   ]);
+  const results = [matrizRes, ...officialRes, metaAdsRes];
 
-  // Check for failures and notify owner
+  // Check for failures and notify admins no Sino do CRM + owner
   const failures = results.filter(r => r.status === "failed");
 
   if (failures.length > 0) {
     const failureDetails = failures
-      .map(f => `- ${f.name} (${f.envVar}): ${f.message}`)
+      .map(f => `- ${f.name}: ${f.message}`)
       .join("\n");
 
-    const title = `⚠️ Auto Inova - Matriz Chat — ${failures.length} token(s) com problema`;
-    const content = `Os seguintes tokens estão com problema e precisam de atenção:\n\n${failureDetails}\n\nAcesse o Meta Business Manager para verificar e gerar novos tokens se necessário.\n\nVerificação realizada em: ${new Date().toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" })}`;
+    const title = `⚠️ ${failures.length} token(s) WhatsApp/Meta com problema`;
+    const content = `Os seguintes tokens precisam de atenção:\n\n${failureDetails}\n\nVerificação em: ${new Date().toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" })}`;
+
+    // Alerta no Sino dos Admins do CRM
+    try {
+      const { createTeamNotification, getActiveTeamMembers, getUserByOpenId } = await import("./db");
+      const admins = (await getActiveTeamMembers()).filter((m: any) => m.cargo === "admin" || m.cargo === "gerente");
+      for (const adm of admins.slice(0, 3)) {
+        const usr = await getUserByOpenId(`team_member_${adm.id}`).catch(() => null);
+        await createTeamNotification({
+          userId: usr?.id || adm.id,
+          type: "token_error",
+          title,
+          message: failureDetails.slice(0, 300),
+        });
+      }
+    } catch { /* best-effort */ }
 
     try {
       await notifyOwner({ title, content });
-      console.log(`[TokenMonitor] Owner notified about ${failures.length} token failure(s)`);
-    } catch (err) {
-      console.error("[TokenMonitor] Failed to notify owner:", err);
-    }
+    } catch { /* opcional */ }
   }
 
   // Log results

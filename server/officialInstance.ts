@@ -177,6 +177,7 @@ export async function handleOfficialMessage(body: any, phoneNumberId: string): P
 
       if (result) {
         processedAny = true;
+        console.log(`[Official] IN pnid=${phoneNumberId} from=${phone} conv=${result.conversationId} type=${messageType}`);
         emitNewMessage(result.conversationId, result.message);
         emitConversationUpdate(result.conversationId, {});
         // Captura atribuição de anúncio CTWA (ex: cliente clicou no anúncio do veículo)
@@ -281,6 +282,7 @@ export async function handleOfficialEcho(body: any, phoneNumberId: string): Prom
       } as any);
 
       if (result && !result.isDuplicate) {
+        console.log(`[Official] ECHO pnid=${phoneNumberId} to=${customer} conv=${result.conversationId} type=${messageType}`);
         emitNewMessage(result.conversationId, result.message);
         // REGRA DE OURO DA COEXISTÊNCIA: vendedor respondeu pelo celular → pausa IA, fluxo e debounce!
         await pauseAutomationOnHumanReply(result.conversationId, {

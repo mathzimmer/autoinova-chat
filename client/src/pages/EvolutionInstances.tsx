@@ -185,6 +185,25 @@ export default function EvolutionInstances() {
     onSuccess: () => { officialQuery.refetch(); toast.success("Nome atualizado"); },
     onError: (e) => toast.error("Erro: " + e.message),
   });
+  const healthQuery = trpc.whatsappNumber.coexistenceHealth.useQuery(undefined, { refetchInterval: 30000 });
+  const reprocessMutation = trpc.whatsappNumber.reprocessFailed.useMutation({
+    onSuccess: (r) => {
+      healthQuery.refetch();
+      toast.success(r.processed > 0
+        ? `Reprocessados ${r.processed} evento(s): ${r.succeeded} ok, ${r.failed} falha(s).`
+        : "Nenhum evento pendente/falho para reprocessar.");
+    },
+    onError: (e) => toast.error("Erro ao reprocessar: " + e.message),
+  });
+  const fmtAgo = (iso?: string | null) => {
+    if (!iso) return "sem registro ainda";
+    const diffMin = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 60000));
+    if (diffMin < 1) return "agora";
+    if (diffMin < 60) return `há ${diffMin} min`;
+    const h = Math.floor(diffMin / 60);
+    if (h < 24) return `há ${h}h`;
+    return `há ${Math.floor(h / 24)}d`;
+  };
   const evoRenameMutation = trpc.evolution.updateInstance.useMutation({
     onSuccess: () => { instancesQuery.refetch(); toast.success("Nome atualizado"); },
     onError: (e) => toast.error("Erro: " + e.message),
@@ -675,6 +694,46 @@ export default function EvolutionInstances() {
                       ))}
                     </select>
                   </div>
+
+                  {/* Saúde ao vivo da Coexistência (WAL persistente + eco do celular + token) */}
+                  {(() => {
+                    const h = healthQuery.data?.byNumber?.[String(inst.phoneNumberId)];
+                    const tok = healthQuery.data?.tokensByNumber?.[String(inst.phoneNumberId)];
+                    const hasIssues = !!(h && (h.failed24h > 0 || h.pendingCount > 0)) || tok?.status === "failed";
+                    return (
+                      <div className={`rounded-md border px-2.5 py-2 text-[11px] space-y-1 ${hasIssues ? "border-red-500/40 bg-red-500/5" : "border-border/70 bg-muted/30"}`}>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-muted-foreground">📥 Cliente: <b className="text-foreground">{fmtAgo(h?.lastInboundAt)}</b></span>
+                          <span className="text-[10px] text-muted-foreground">{h?.inbound24h ?? 0} (24h)</span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-muted-foreground">📱 Eco celular: <b className="text-foreground">{fmtAgo(h?.lastEchoAt)}</b></span>
+                          <span className="text-[10px] text-muted-foreground">{h?.echo24h ?? 0} (24h)</span>
+                        </div>
+                        {tok && (
+                          <div className={`text-[10px] truncate ${tok.status === "failed" ? "text-red-600 font-medium" : "text-emerald-600"}`} title={tok.message}>
+                            {tok.status === "failed" ? `⚠️ Token: ${tok.message}` : `🔑 Token OK · ${tok.message}`}
+                          </div>
+                        )}
+                        {h && (h.failed24h > 0 || h.pendingCount > 0) && (
+                          <div className="flex items-center justify-between gap-2 pt-1 border-t border-red-500/20">
+                            <span className="text-[10px] text-red-600 font-medium truncate" title={h.lastError || ""}>
+                              ⚠️ {h.failed24h} falha(s){h.pendingCount > 0 ? ` · ${h.pendingCount} pend.` : ""}
+                            </span>
+                            <Button
+                              size="sm" variant="outline"
+                              className="h-6 px-2 text-[10px] border-red-500/40 text-red-600 hover:bg-red-500/10"
+                              disabled={reprocessMutation.isPending}
+                              onClick={() => reprocessMutation.mutate({ phoneNumberId: String(inst.phoneNumberId) })}
+                            >
+                              Reprocessar
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+
                   <div className="flex flex-wrap gap-2">
                     <Link href={`/inbox?instance=${encodeURIComponent(inst.instanceName)}`}>
                       <Button size="sm" variant="outline" className="flex-1">

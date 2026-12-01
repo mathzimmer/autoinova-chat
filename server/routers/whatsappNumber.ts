@@ -151,4 +151,39 @@ export const whatsappNumberRouter = router({
       if (!r.ok) throw new Error(r.error || "Falha no thread control");
       return { success: true };
     }),
+
+  // Saúde da Coexistência por número (última msg cliente, último eco celular, falhas WAL + token)
+  coexistenceHealth: protectedProcedure.query(async () => {
+    const { getCoexistenceHealthByNumber } = await import("../webhookInbox");
+    const { getLastCheckResults } = await import("../tokenMonitor");
+    const [wal, tokenChecks] = await Promise.all([
+      getCoexistenceHealthByNumber(),
+      Promise.resolve(getLastCheckResults()),
+    ]);
+    const tokensByNumber: Record<string, { status: string; message: string; lastCheckedAt: number }> = {};
+    for (const t of tokenChecks) {
+      if (t.phoneNumberId) {
+        tokensByNumber[t.phoneNumberId] = {
+          status: t.status,
+          message: t.message,
+          lastCheckedAt: t.lastCheckedAt,
+        };
+      }
+    }
+    return { ...wal, tokensByNumber };
+  }),
+
+  // Reprocessa manualmente eventos falhos/pendentes da caixa de entrada WAL
+  reprocessFailed: protectedProcedure
+    .input(z.object({ phoneNumberId: z.string().optional() }).optional())
+    .mutation(async ({ ctx, input }) => {
+      const member = await currentTeamMember(ctx);
+      if (member && member.cargo === "vendedor") throw new Error("Apenas administradores");
+      const { reprocessFailedWebhooks } = await import("../webhookInbox");
+      return reprocessFailedWebhooks({
+        phoneNumberId: input?.phoneNumberId,
+        includeAllFailed: true,
+        limit: 50,
+      });
+    }),
 });

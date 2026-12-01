@@ -201,24 +201,8 @@ async function startServer() {
     })
   );
 
-  // Webhook endpoint for WhatsApp Cloud API (outside tRPC for compatibility)
-  app.post("/api/webhook/whatsapp", async (req, res) => {
-    if (!requireMetaSignature(req, res)) return;
-    const body = req.body;
-    // Handle WhatsApp Cloud API verification synchronously
-    if (req.query["hub.mode"] === "subscribe") {
-      const VERIFY_TOKEN = process.env.WHATSAPP_VERIFY_TOKEN || "autoinova_verify_token";
-      if (req.query["hub.verify_token"] === VERIFY_TOKEN) {
-        return res.status(200).send(req.query["hub.challenge"]);
-      }
-      return res.sendStatus(403);
-    }
-
-    // Responde 200 imediatamente à Meta para evitar timeout/retries durante download S3/Whisper/LLM
-    res.sendStatus(200);
-
-    void (async () => {
-      try {
+  // Processador reutilizável de payloads oficiais WhatsApp (usado no webhook ao vivo e no worker de retry WAL)
+  const processWhatsappWebhookBody = async (body: any) => {
         const entries: any[] = Array.isArray(body?.entry) ? body.entry : [];
         for (const entry of entries) {
           const changes: any[] = Array.isArray(entry?.changes) ? entry.changes : [];
@@ -272,44 +256,36 @@ async function startServer() {
             // ── Multi-número oficial registrado (inclui coexistência e agent_v2) ──
             let routedToRegistered = false;
             if (phoneNumberId) {
-              try {
-                const { getWhatsappNumberByPhoneNumberId } = await import("../whatsappMultiNumber");
-                const registered = await getWhatsappNumberByPhoneNumberId(phoneNumberId);
-                if (registered && registered.isActive) {
-                  routedToRegistered = true;
-                  if ((registered as any).mode === "meta_agent") {
-                    const { handleMetaAgentWebhook } = await import("../metaAgent");
-                    await handleMetaAgentWebhook(singleBody, phoneNumberId);
-                    continue;
-                  }
-                  if (Array.isArray(value?.message_echoes) && value.message_echoes.length > 0) {
-                    const { handleOfficialEcho } = await import("../officialInstance");
-                    await handleOfficialEcho(singleBody, phoneNumberId);
-                  }
-                  if (Array.isArray(value?.messages) && value.messages.length > 0) {
-                    if ((registered as any).mode === "agent_v2") {
-                      const { handleAgentV2Message } = await import("../agentV2Channel");
-                      await handleAgentV2Message(singleBody, phoneNumberId);
-                    } else {
-                      const { handleOfficialMessage } = await import("../officialInstance");
-                      await handleOfficialMessage(singleBody, phoneNumberId);
-                    }
-                  }
+              const { getWhatsappNumberByPhoneNumberId } = await import("../whatsappMultiNumber");
+              const registered = await getWhatsappNumberByPhoneNumberId(phoneNumberId);
+              if (registered && registered.isActive) {
+                routedToRegistered = true;
+                if ((registered as any).mode === "meta_agent") {
+                  const { handleMetaAgentWebhook } = await import("../metaAgent");
+                  await handleMetaAgentWebhook(singleBody, phoneNumberId);
                   continue;
                 }
-              } catch (e) {
-                console.error("[Official] roteamento falhou:", e);
-                // Não vaza erro de número registrado para a Matriz (evita duplicação/conversas fantasmas)
-                if (routedToRegistered) continue;
+                if (Array.isArray(value?.message_echoes) && value.message_echoes.length > 0) {
+                  const { handleOfficialEcho } = await import("../officialInstance");
+                  await handleOfficialEcho(singleBody, phoneNumberId);
+                }
+                if (Array.isArray(value?.messages) && value.messages.length > 0) {
+                  if ((registered as any).mode === "agent_v2") {
+                    const { handleAgentV2Message } = await import("../agentV2Channel");
+                    await handleAgentV2Message(singleBody, phoneNumberId);
+                  } else {
+                    const { handleOfficialMessage } = await import("../officialInstance");
+                    await handleOfficialMessage(singleBody, phoneNumberId);
+                  }
+                }
+                continue;
               }
             }
 
             // ── COEXISTÊNCIA (fallback: número não registrado / Matriz) ──
             if (Array.isArray(value?.message_echoes) && value.message_echoes.length > 0 && phoneNumberId) {
-              try {
-                const { handleOfficialEcho } = await import("../officialInstance");
-                await handleOfficialEcho(singleBody, phoneNumberId);
-              } catch (e) { console.error("[Webhook] echo coexistência (fallback) falhou:", e); }
+              const { handleOfficialEcho } = await import("../officialInstance");
+              await handleOfficialEcho(singleBody, phoneNumberId);
               continue;
             }
 
@@ -428,7 +404,7 @@ async function startServer() {
         }
 
         // Use tRPC caller to process the message
-        const caller = appRouter.createCaller({ user: null, req: req as any, res: res as any });
+        const caller = appRouter.createCaller({ user: null, req: {} as any, res: {} as any });
         const result = await caller.webhook.receive({
           phone,
           name,
@@ -508,10 +484,47 @@ async function startServer() {
             } // end for (msg of inboundMsgs)
           } // end for (change of changes)
         } // end for (entry of entries)
-      } catch (error) {
-        console.error("[Webhook] Async processing error:", error);
+  };
+
+  // Inicia o worker de recuperação automática do WAL de webhooks (15s após boot + a cada 2 min)
+  import("../webhookInbox").then((m) => m.startWebhookInboxWorker(processWhatsappWebhookBody)).catch(() => {});
+
+  // Webhook endpoint for WhatsApp Cloud API (WAL persistente ANTES do 200 OK → perda zero)
+  app.post("/api/webhook/whatsapp", async (req, res) => {
+    if (!requireMetaSignature(req, res)) return;
+    const body = req.body;
+    // Handle WhatsApp Cloud API verification synchronously
+    if (req.query["hub.mode"] === "subscribe") {
+      const VERIFY_TOKEN = process.env.WHATSAPP_VERIFY_TOKEN || "autoinova_verify_token";
+      if (req.query["hub.verify_token"] === VERIFY_TOKEN) {
+        return res.status(200).send(req.query["hub.challenge"]);
       }
-    })();
+      return res.sendStatus(403);
+    }
+
+    let inboxId: number | null = null;
+    try {
+      const { enqueueWhatsappWebhook } = await import("../webhookInbox");
+      const enq = await enqueueWhatsappWebhook(body);
+      inboxId = enq.id;
+    } catch (walErr) {
+      // Se o banco estiver indisponível para gravar o WAL, responde 500 para a Meta reenviar automaticamente!
+      console.error("[Webhook] Falha crítica ao gravar WAL — respondendo 500 para retry da Meta:", walErr);
+      return res.sendStatus(500);
+    }
+
+    // Gravado no PostgreSQL com segurança → responde 200 imediatamente à Meta e processa em seguida
+    res.sendStatus(200);
+
+    if (inboxId != null) {
+      import("../webhookInbox")
+        .then((m) => m.processInboxItem(inboxId!, processWhatsappWebhookBody))
+        .catch((err) => console.error("[Webhook] Erro ao disparar processInboxItem:", err));
+    } else {
+      void processWhatsappWebhookBody(body).catch((error) => {
+        console.error("[Webhook] Async processing error (statuses):", error);
+      });
+    }
   });
 
   // ── Estoque para o Meta Business Agent (conector) ──
@@ -1010,7 +1023,7 @@ async function startServer() {
             continue;
           }
 
-          const caller = appRouter.createCaller({ user: null, req: req as any, res: res as any });
+          const caller = appRouter.createCaller({ user: null, req: {} as any, res: {} as any });
           const content = carInterest
             ? `Olá! Vim pelo anúncio, tenho interesse em ${carInterest}. Pode me dar mais informações?`
             : "Olá! Vi o anúncio da Auto Inova - Matriz. Pode me dar mais informações sobre os veículos disponíveis?";
@@ -1408,7 +1421,7 @@ async function startServer() {
       const messageType = body.messageType || body.message_type || "text";
 
       if (phone && (content || mediaUrl)) {
-        const caller = appRouter.createCaller({ user: null, req: req as any, res: res as any });
+        const caller = appRouter.createCaller({ user: null, req: {} as any, res: {} as any });
         const result = await caller.webhook.receive({
           phone,
           name,
