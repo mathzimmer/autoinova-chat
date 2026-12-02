@@ -891,6 +891,16 @@ export const campaigns = pgTable("campaigns", {
   contactIds:       jsonb("contactIds").$type<number[]>(),
   filterTags:       jsonb("filterTags").$type<string[]>(),
   filterKind:       varchar("filterKind", { length: 10 }), // null=todos | lead | cliente
+  // Segmentação inteligente integrada ao funil de leads (etapa, inatividade, veículo, anti-spam)
+  audienceFilter:   jsonb("audienceFilter").$type<{
+    funnelStatuses?: string[];
+    temperatures?: string[];
+    inactiveDaysMin?: number;
+    vehicleQuery?: string;
+    instanceKey?: string;
+    excludeWon?: boolean;
+    excludeRecentDispatchDays?: number;
+  }>(),
   scheduleType:     scheduleTypeEnum("scheduleType").default("once").notNull(),
   scheduledAt:      bigint("scheduledAt", { mode: "number" }),
   intervalDays:     integer("intervalDays"),

@@ -1470,6 +1470,8 @@ export async function getOrCreateLeadByPhone(params: {
           obs: "crédito zerado para reavaliação neste novo ciclo",
         },
       });
+      // Reativou → remove tag lead_perdido do contato e garante vínculo
+      syncLeadToContact(existing.id).catch(() => {});
       return { lead: { ...existing, funnelStatus: "novo", reactivated: true }, created: false, reactivated: true };
     }
     return { lead: existing, created: false, reactivated: false };
@@ -1484,6 +1486,7 @@ export async function getOrCreateLeadByPhone(params: {
   } as any).returning();
   const lead = inserted[0];
   await db.update(conversations).set({ leadId: lead.id }).where(eq(conversations.id, params.conversationId)).catch(() => {});
+  syncLeadToContact(lead.id).catch(() => {});
   await openOpportunity(lead.id, { funnelStatus: "novo", isReactivation: false });
   // Registra a instância/canal do PRIMEIRO contato na timeline
   let origemInstancia = "matriz";
@@ -1560,10 +1563,15 @@ export async function upsertLead(data: InsertLead) {
           leadStatus: statusChanged ? (updateData.status as string) : null,
         })
       ).catch(err => console.error("[CAPI] hook upsertLead:", err));
-      // Fechou negócio → contato vira CLIENTE com carro/valor/CPF
+      // Sincroniza contato automaticamente com a nova etapa (fechado → cliente, perdido → tag lead_perdido, ativa → limpa tag)
       if (updateData.funnelStatus === "fechado" || updateData.status === "converted") {
-        promoteContactToCliente(existing.id).catch(() => {});
+        closeOpenOpportunity(existing.id, "won").catch(() => {});
+      } else if (updateData.funnelStatus === "perdido" || updateData.status === "lost") {
+        closeOpenOpportunity(existing.id, "lost").catch(() => {});
+      } else if (funnelChanged && updateData.funnelStatus) {
+        setOpenOpportunityStage(existing.id, updateData.funnelStatus as string).catch(() => {});
       }
+      syncLeadToContact(existing.id).catch(() => {});
     }
     return { ...existing, ...updateData };
   }
@@ -1581,6 +1589,7 @@ export async function upsertLead(data: InsertLead) {
   // PR #7: lead novo já nasce vinculado ao customer canônico (fire-and-forget)
   import("./customers").then(({ linkLeadToCustomer }) => linkLeadToCustomer(result[0].id))
     .catch(err => console.error("[Customers] hook upsertLead(insert):", err));
+  syncLeadToContact(result[0].id).catch(() => {});
   // Meta CAPI: lead novo já criado em etapa avançada do funil
   if (data.funnelStatus || data.status) {
     const newId = result[0].id;
@@ -1592,45 +1601,108 @@ export async function upsertLead(data: InsertLead) {
 }
 
 /**
+ * Sincronização viva Lead ↔ Contato:
+ * - Garante que o contato exista e tenha `leadId` vinculado.
+ * - `fechado`: promove a CLIENTE com carro/valor/CPF e remove tag `lead_perdido`.
+ * - `perdido`: aplica tag automática `lead_perdido` para facilitar repescagem/disparos.
+ * - Etapas ativas / reativação: remove tag `lead_perdido` automaticamente.
+ */
+export async function syncLeadToContact(leadId: number): Promise<number | null> {
+  try {
+    const db = await getDb();
+    if (!db) return null;
+    const leadRows = await db.select().from(leads).where(eq(leads.id, leadId)).limit(1);
+    const lead = leadRows[0];
+    if (!lead || !lead.phone) return null;
+
+    let contact = await getContactByPhone(lead.phone);
+    if (!contact) {
+      // Descobre instância da conversa do lead para já nascer com a origem certa
+      let createdByInstance: string | null = null;
+      if (lead.conversationId) {
+        const conv = (await db.select({ channel: conversations.channel, instanceName: conversations.instanceName })
+          .from(conversations).where(eq(conversations.id, lead.conversationId)).limit(1))[0];
+        if (conv) {
+          const { canonicalInstanceKey } = await import("./instanceNames");
+          createdByInstance = canonicalInstanceKey(conv.channel, conv.instanceName);
+        }
+      }
+      contact = await createContact({
+        name: lead.fullName || lead.name || lead.phone,
+        phone: normalizePhone(lead.phone) || lead.phone,
+        email: lead.email || undefined,
+        cpf: lead.cpf || undefined,
+        birthDate: lead.birthDate || undefined,
+        city: lead.city || undefined,
+        conversationId: lead.conversationId,
+        leadId: lead.id,
+        createdByInstance: createdByInstance ?? undefined,
+        source: "whatsapp",
+        kind: lead.funnelStatus === "fechado" ? "cliente" : "lead",
+        tags: lead.funnelStatus === "perdido" ? ["lead_perdido"] : undefined,
+        isActive: true,
+      } as any);
+      if (!contact) return null;
+    }
+
+    const currentTags = Array.isArray(contact.tags) ? [...contact.tags] : [];
+    const tagSet = new Set<string>(currentTags);
+    const patch: Record<string, any> = {};
+
+    if (contact.leadId !== lead.id) patch.leadId = lead.id;
+    if (!contact.conversationId && lead.conversationId) patch.conversationId = lead.conversationId;
+    if (lead.cpf && !contact.cpf) patch.cpf = lead.cpf;
+    if (lead.birthDate && !contact.birthDate) patch.birthDate = lead.birthDate;
+    if (lead.city && !contact.city) patch.city = lead.city;
+    if (lead.email && !contact.email) patch.email = lead.email;
+    const betterName = lead.fullName || lead.name;
+    if (betterName && (!contact.name || contact.name === "Cliente" || contact.name === contact.phone)) {
+      patch.name = betterName;
+    }
+
+    if (lead.funnelStatus === "fechado") {
+      tagSet.delete("lead_perdido");
+      let purchasedVehicle: string | null = lead.vehicleInterest || null;
+      let dealValue: number | null = null;
+      if (lead.vehicleId) {
+        const veh = (await db.select().from(vehicles).where(eq(vehicles.id, lead.vehicleId)).limit(1))[0];
+        if (veh) {
+          purchasedVehicle = veh.title || `${veh.brand} ${veh.model} ${veh.year}`;
+          dealValue = veh.price ?? null;
+        }
+      }
+      patch.kind = "cliente";
+      if (lead.vehicleId) patch.purchasedVehicleId = lead.vehicleId;
+      if (purchasedVehicle) patch.purchasedVehicle = purchasedVehicle;
+      if (!contact.purchasedAt) patch.purchasedAt = new Date();
+      if (dealValue != null) patch.lastDealValue = dealValue;
+    } else if (lead.funnelStatus === "perdido") {
+      tagSet.add("lead_perdido");
+    } else {
+      tagSet.delete("lead_perdido");
+    }
+
+    const nextTags = Array.from(tagSet);
+    const tagsChanged = nextTags.length !== currentTags.length || nextTags.some((t, i) => currentTags[i] !== t);
+    if (tagsChanged) patch.tags = nextTags;
+
+    if (Object.keys(patch).length > 0) {
+      patch.updatedAt = new Date();
+      await db.update(contacts).set(patch).where(eq(contacts.id, contact.id));
+    }
+    return contact.id;
+  } catch (err) {
+    console.error("[Contatos] syncLeadToContact erro:", err);
+    return null;
+  }
+}
+
+/**
  * Promove o contato a CLIENTE quando o lead fecha negócio.
  * Preenche carro comprado, valor, data e CPF (se disponível no lead).
  */
 export async function promoteContactToCliente(leadId: number): Promise<void> {
-  try {
-    const db = await getDb();
-    if (!db) return;
-    const leadRows = await db.select().from(leads).where(eq(leads.id, leadId)).limit(1);
-    const lead = leadRows[0];
-    if (!lead) return;
-
-    const contact = await getContactByPhone(lead.phone);
-    if (!contact) return;
-
-    let purchasedVehicle: string | null = lead.vehicleInterest || null;
-    let dealValue: number | null = null;
-    if (lead.vehicleId) {
-      const veh = (await db.select().from(vehicles).where(eq(vehicles.id, lead.vehicleId)).limit(1))[0];
-      if (veh) {
-        purchasedVehicle = veh.title || `${veh.brand} ${veh.model} ${veh.year}`;
-        dealValue = veh.price ?? null;
-      }
-    }
-
-    await db.update(contacts).set({
-      kind: "cliente",
-      purchasedVehicleId: lead.vehicleId ?? null,
-      purchasedVehicle,
-      purchasedAt: new Date(),
-      ...(dealValue != null ? { lastDealValue: dealValue } : {}),
-      ...(lead.cpf && !contact.cpf ? { cpf: lead.cpf } : {}),
-      ...(lead.birthDate && !contact.birthDate ? { birthDate: lead.birthDate } : {}),
-      leadId: lead.id,
-      updatedAt: new Date(),
-    }).where(eq(contacts.id, contact.id));
-    console.log(`[Contatos] ${contact.name} promovido a CLIENTE (${purchasedVehicle || "veículo não informado"})`);
-  } catch (err) {
-    console.error("[Contatos] promoteContactToCliente erro:", err);
-  }
+  await syncLeadToContact(leadId);
 }
 
 // ─── Update Lead Funnel Status ───────────────────────────────
@@ -1645,7 +1717,7 @@ export async function updateLeadFunnelStatus(conversationId: number, funnelStatu
   if (!lead) lead = await getLeadByConversationId(conversationId);
   if (!lead) return null;
   const temperature = calculateTemperature(funnelStatus);
-  await db.update(leads).set({ funnelStatus: funnelStatus as any, temperature: temperature as any }).where(eq(leads.id, lead.id));
+  await db.update(leads).set({ funnelStatus: funnelStatus as any, temperature: temperature as any, updatedAt: new Date() } as any).where(eq(leads.id, lead.id));
   // Meta CAPI: reporta progresso do funil (fire-and-forget)
   if (funnelStatus !== lead.funnelStatus) {
     import("./metaConversions").then(({ trackLeadProgress }) =>
@@ -1653,12 +1725,14 @@ export async function updateLeadFunnelStatus(conversationId: number, funnelStatu
     ).catch(err => console.error("[CAPI] hook updateLeadFunnelStatus:", err));
     // Oportunidade: fecha (ganho/perdido) ou atualiza o estágio da aberta
     if (funnelStatus === "fechado") {
-      closeOpenOpportunity(lead.id, "won").catch(() => {}); promoteContactToCliente(lead.id).catch(() => {});
+      closeOpenOpportunity(lead.id, "won").catch(() => {});
     }
     else if (funnelStatus === "perdido") {
       closeOpenOpportunity(lead.id, "lost").catch(() => {});
     }
     else { setOpenOpportunityStage(lead.id, funnelStatus).catch(() => {}); }
+    // Sincroniza contato automaticamente (cliente / lead_perdido / ativo)
+    syncLeadToContact(lead.id).catch(() => {});
     // Linha do tempo: mudança de etapa (venda se "fechado")
     logTimeline({
       conversationId, leadId: lead.id,
@@ -3037,12 +3111,45 @@ export async function getInactiveLeadsForRescue(
 
 // ─── Contacts ───────────────────────────────────────────────────────────────
 
-export async function listContacts(opts?: { search?: string; tag?: string; source?: string; kind?: string; createdByInstance?: string; limit?: number; offset?: number; campaignParticipant?: boolean }) {
+export async function listContacts(opts?: {
+  search?: string;
+  tag?: string;
+  source?: string;
+  kind?: string;
+  createdByInstance?: string;
+  funnelStatus?: string;
+  limit?: number;
+  offset?: number;
+  campaignParticipant?: boolean;
+}) {
   const db = await getDb();
   if (!db) return { contacts: [], total: 0 };
   const conditions: any[] = [eq(contacts.isActive, true)];
   if (opts?.kind) {
     conditions.push(eq(contacts.kind, opts.kind));
+  }
+  if (opts?.funnelStatus) {
+    // Filtra contatos cujo lead vinculado (por leadId ou telefone) esteja na etapa escolhida
+    const matchingLeads = await db
+      .select({ id: leads.id, phone: leads.phone })
+      .from(leads)
+      .where(and(eq(leads.isLead, true), eq(leads.funnelStatus, opts.funnelStatus as any)));
+    if (matchingLeads.length === 0) return { contacts: [], total: 0 };
+    const leadIds = matchingLeads.map((l) => l.id);
+    const expanded = new Set<string>();
+    for (const l of matchingLeads) {
+      if (!l.phone) continue;
+      expanded.add(l.phone);
+      for (const v of phoneVariations(l.phone)) expanded.add(v);
+    }
+    const phoneArr = Array.from(expanded);
+    const ors: any[] = [inArray(contacts.leadId, leadIds)];
+    if (phoneArr.length > 0 && phoneArr.length <= 5000) {
+      ors.push(inArray(contacts.phone, phoneArr));
+    } else if (phoneArr.length > 5000) {
+      ors.push(sql`EXISTS (SELECT 1 FROM leads l WHERE l."isLead" = true AND l."funnelStatus" = ${opts.funnelStatus} AND l.phone = ${contacts.phone})`);
+    }
+    conditions.push(or(...ors)!);
   }
   if (opts?.createdByInstance) {
     const instKey = opts.createdByInstance;

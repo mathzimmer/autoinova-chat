@@ -1,7 +1,7 @@
 // ── Campaign Router (extraído de routers.ts no PR #10 — só move, não muda) ──
 import { z } from "zod";
 import { adminProcedure, router } from "../_core/trpc";
-import { executeCampaign } from "../campaignService";
+import { executeCampaign, resolveAudienceByFilter } from "../campaignService";
 import {
   createCampaign as createCampaignDb,
   getCampaignById as getCampaignByIdDb,
@@ -15,7 +15,37 @@ import {
 
 // ── Campaign (Envio em Massa) Router ────────────────────────────────────────
 
+const audienceFilterSchema = z.object({
+  funnelStatuses: z.array(z.string()).optional(),
+  temperatures: z.array(z.string()).optional(),
+  inactiveDaysMin: z.number().min(0).max(365).optional(),
+  vehicleQuery: z.string().max(100).optional(),
+  instanceKey: z.string().max(100).optional(),
+  excludeWon: z.boolean().optional(),
+  excludeRecentDispatchDays: z.number().min(0).max(365).optional(),
+}).nullable().optional();
+
 export const campaignRouter = router({
+  // Prévia ao vivo de quantos contatos/leads casam com a segmentação por funil antes de salvar/disparar
+  previewAudience: adminProcedure
+    .input(z.object({
+      audienceFilter: audienceFilterSchema,
+      filterKind: z.enum(["lead", "cliente"]).nullable().optional(),
+      filterTags: z.array(z.string()).nullable().optional(),
+    }))
+    .query(async ({ input }) => {
+      if (!input.audienceFilter) return { total: 0, sample: [] as any[] };
+      const list = await resolveAudienceByFilter(input.audienceFilter, {
+        filterKind: input.filterKind,
+        filterTags: input.filterTags,
+        ensureContacts: false,
+      });
+      return {
+        total: list.length,
+        sample: list.slice(0, 8),
+      };
+    }),
+
   // List all campaigns
   list: adminProcedure
     .input(z.object({
@@ -47,7 +77,8 @@ export const campaignRouter = router({
       bodyParams: z.array(z.string()).optional(),
       contactIds: z.array(z.number()).optional(),
       filterTags: z.array(z.string()).optional(),
-      filterKind: z.enum(["lead", "cliente"]).optional(), // público: só leads ou só clientes
+      filterKind: z.enum(["lead", "cliente"]).nullable().optional(), // público: só leads ou só clientes
+      audienceFilter: audienceFilterSchema,
       scheduleType: z.enum(["once", "recurring"]).default("once"),
       scheduledAt: z.number().optional(),
       intervalDays: z.number().min(1).max(365).optional(),
@@ -56,15 +87,25 @@ export const campaignRouter = router({
     }))
     .mutation(async ({ input, ctx }) => {
       const nextRunAt = input.scheduledAt || undefined;
+      let totalContacts = input.contactIds?.length || 0;
+      if (!totalContacts && input.audienceFilter) {
+        const preview = await resolveAudienceByFilter(input.audienceFilter, {
+          filterKind: input.filterKind,
+          filterTags: input.filterTags,
+          ensureContacts: false,
+        });
+        totalContacts = preview.length;
+      }
       const campaign = await createCampaignDb({
         ...input,
         bodyParams: input.bodyParams || null,
         contactIds: input.contactIds || null,
         filterTags: input.filterTags || null,
         filterKind: input.filterKind || null,
+        audienceFilter: input.audienceFilter || null,
         nextRunAt,
         status: input.scheduledAt ? "scheduled" : "draft",
-        totalContacts: input.contactIds?.length || 0,
+        totalContacts,
         createdBy: ctx.user.id,
       });
       return campaign;
@@ -80,8 +121,10 @@ export const campaignRouter = router({
       templateLanguage: z.string().optional(),
       senderPhoneNumberId: z.string().nullable().optional(),
       bodyParams: z.array(z.string()).optional(),
-      contactIds: z.array(z.number()).optional(),
-      filterTags: z.array(z.string()).optional(),
+      contactIds: z.array(z.number()).nullable().optional(),
+      filterTags: z.array(z.string()).nullable().optional(),
+      filterKind: z.enum(["lead", "cliente"]).nullable().optional(),
+      audienceFilter: audienceFilterSchema,
       scheduleType: z.enum(["once", "recurring"]).optional(),
       scheduledAt: z.number().optional(),
       intervalDays: z.number().min(1).max(365).optional(),
@@ -92,7 +135,16 @@ export const campaignRouter = router({
     .mutation(async ({ input }) => {
       const { id, ...data } = input;
       const updateData: any = { ...data };
-      if (data.contactIds) updateData.totalContacts = data.contactIds.length;
+      if (data.contactIds && data.contactIds.length > 0) {
+        updateData.totalContacts = data.contactIds.length;
+      } else if (data.audienceFilter) {
+        const preview = await resolveAudienceByFilter(data.audienceFilter, {
+          filterKind: data.filterKind,
+          filterTags: data.filterTags,
+          ensureContacts: false,
+        });
+        updateData.totalContacts = preview.length;
+      }
       if (data.scheduledAt) updateData.nextRunAt = data.scheduledAt;
       return updateCampaignDb(id, updateData);
     }),

@@ -48,6 +48,31 @@ export const contactsRouter = router({
       return rows;
     }),
 
+  /** Contadores reais da agenda de contatos (Total, Leads, Clientes, Perdidos p/ repescagem) */
+  stats: adminProcedure.query(async () => {
+    const db = await getDb();
+    if (!db) return { total: 0, leads: 0, clientes: 0, lostLeads: 0 };
+    const { contacts: contactsTable, leads: leadsTable } = await import("../../drizzle/schema");
+    const { sql: sqlOp, eq: eqOp, and: andOp } = await import("drizzle-orm");
+    const [byKind, lostRows] = await Promise.all([
+      db.select({ kind: contactsTable.kind, cnt: sqlOp<number>`count(*)` })
+        .from(contactsTable)
+        .where(eqOp(contactsTable.isActive, true))
+        .groupBy(contactsTable.kind),
+      db.select({ cnt: sqlOp<number>`count(*)` })
+        .from(leadsTable)
+        .where(andOp(eqOp(leadsTable.isLead, true), eqOp(leadsTable.funnelStatus, "perdido" as any))),
+    ]);
+    let total = 0, leadsCount = 0, clientesCount = 0;
+    for (const r of byKind) {
+      const n = Number(r.cnt || 0);
+      total += n;
+      if (r.kind === "cliente") clientesCount += n;
+      else if (r.kind === "lead") leadsCount += n;
+    }
+    return { total, leads: leadsCount, clientes: clientesCount, lostLeads: Number(lostRows[0]?.cnt || 0) };
+  }),
+
   list: adminProcedure
     .input(z.object({
       search: z.string().optional(),
@@ -55,6 +80,7 @@ export const contactsRouter = router({
       source: z.string().optional(),
       kind: z.string().optional(), // lead | cliente | custom
       createdByInstance: z.string().optional(), // "matriz" ou nome da instância
+      funnelStatus: z.string().optional(), // filtro integrado ao funil de leads (ex: "perdido", "fechado")
       limit: z.number().optional(),
       offset: z.number().optional(),
       campaignParticipant: z.boolean().optional(),
@@ -68,7 +94,8 @@ export const contactsRouter = router({
       // 1) originInstance (por onde entrou — sempre com nome salvo da instância)
       // 2) talkedInstances (TODAS as instâncias que conversaram em ordem cronológica, com nomes salvos)
       // 3) acquisitionOrigin (Meta Ads, Lead Ads, UTM, se houver no lead)
-      // 4) lastConversation (última conversa em qualquer canal, com nome salvo da instância)
+      // 4) dados vivos do Lead vinculado (etapa do funil, temperatura, veículo de interesse, reativações)
+      // 5) lastConversation (última conversa em qualquer canal, com nome salvo da instância)
       try {
         const db = await getDb();
         if (db) {
@@ -106,11 +133,18 @@ export const contactsRouter = router({
               ? db.select({
                   id: leadsTable.id,
                   phone: leadsTable.phone,
+                  funnelStatus: leadsTable.funnelStatus,
+                  temperature: leadsTable.temperature,
+                  vehicleInterest: leadsTable.vehicleInterest,
+                  creditApproved: leadsTable.creditApproved,
+                  reactivations: leadsTable.reactivations,
+                  isLead: leadsTable.isLead,
                   ctwaId: leadsTable.ctwaId,
                   metaLeadId: leadsTable.metaLeadId,
                   gclid: leadsTable.gclid,
                   utmSource: leadsTable.utmSource,
                   utmCampaign: leadsTable.utmCampaign,
+                  updatedAt: leadsTable.updatedAt,
                 }).from(leadsTable)
                   .where(inArray(leadsTable.phone, phoneArr))
               : Promise.resolve([]),
@@ -130,9 +164,12 @@ export const contactsRouter = router({
             const norm = normalizePhone(ld.phone) || String(ld.phone || "").replace(/\D/g, "");
             if (!norm) continue;
             const prev = leadByNorm.get(norm);
-            // Prefere o lead que tem atribuição de anúncio
-            const score = (x: any) => (x?.ctwaId ? 3 : x?.metaLeadId ? 2 : x?.utmSource ? 1 : 0);
-            if (!prev || score(ld) > score(prev)) leadByNorm.set(norm, ld);
+            const score = (x: any) =>
+              (x?.isLead ? 10 : 0) +
+              (x?.ctwaId ? 3 : x?.metaLeadId ? 2 : x?.utmSource ? 1 : 0);
+            if (!prev || score(ld) > score(prev) || (score(ld) === score(prev) && new Date(ld.updatedAt || 0).getTime() > new Date(prev.updatedAt || 0).getTime())) {
+              leadByNorm.set(norm, ld);
+            }
           }
 
           for (const c of rows) {
@@ -205,6 +242,14 @@ export const contactsRouter = router({
             c.talkedInstances = talkedInstances;
             c.acquisitionOrigin = acquisitionOrigin;
             c.adTitle = ld?.utmCampaign || null;
+            c.leadSummary = ld ? {
+              leadId: ld.id,
+              funnelStatus: ld.funnelStatus || "novo",
+              temperature: ld.temperature || "frio",
+              vehicleInterest: ld.vehicleInterest || null,
+              creditApproved: ld.creditApproved || null,
+              reactivations: ld.reactivations || 0,
+            } : null;
             c.lastConversation = latestConv ? {
               conversationId: latestConv.id,
               lastMessageAt: latestConv.lastMessageAt,
@@ -356,17 +401,18 @@ export const contactsRouter = router({
 
   /**
    * Backfill: preenche e normaliza a origem (1ª instância cronológica) de contatos
-   * cruzando telefone → TODAS as conversas (Oficial, Evolution, Zernio, Instagram, Matriz)
-   * e convertendo IDs legados nus (phoneNumberId) para o formato canônico `official:<id>`.
+   * cruzando telefone → TODAS as conversas (Oficial, Evolution, Zernio, Instagram, Matriz),
+   * converte IDs legados nus (phoneNumberId) para `official:<id>`,
+   * e sincroniza o vínculo Lead ↔ Contato (leadId + tag `lead_perdido` / cliente).
    */
   backfillInstances: adminProcedure.mutation(async () => {
     const db = await getDb();
     if (!db) throw new Error("Database not available");
-    const { contacts: contactsTable, conversations: convTable } = await import("../../drizzle/schema");
+    const { contacts: contactsTable, conversations: convTable, leads: leadsTable } = await import("../../drizzle/schema");
     const { eq, asc } = await import("drizzle-orm");
     const catalog = await loadInstanceCatalog(db);
 
-    const [allContacts, allConvs] = await Promise.all([
+    const [allContacts, allConvs, allLeads] = await Promise.all([
       db.select().from(contactsTable).where(eq(contactsTable.isActive, true)),
       db.select({
         id: convTable.id,
@@ -375,9 +421,14 @@ export const contactsRouter = router({
         instanceName: convTable.instanceName,
         createdAt: convTable.createdAt,
       }).from(convTable).orderBy(asc(convTable.createdAt)),
+      db.select({
+        id: leadsTable.id,
+        phone: leadsTable.phone,
+        funnelStatus: leadsTable.funnelStatus,
+        isLead: leadsTable.isLead,
+      }).from(leadsTable),
     ]);
 
-    // Primeira conversa cronológica por telefone normalizado
     const firstConvByNorm = new Map<string, { channel: string | null; instanceName: string | null; id: number }>();
     for (const cv of allConvs) {
       const norm = normalizePhone(cv.phone) || String(cv.phone || "").replace(/\D/g, "");
@@ -385,32 +436,34 @@ export const contactsRouter = router({
       firstConvByNorm.set(norm, { channel: cv.channel, instanceName: cv.instanceName, id: cv.id });
     }
 
+    const leadByNorm = new Map<string, { id: number; funnelStatus: string; isLead: boolean }>();
+    for (const ld of allLeads) {
+      const norm = normalizePhone(ld.phone) || String(ld.phone || "").replace(/\D/g, "");
+      if (!norm) continue;
+      const prev = leadByNorm.get(norm);
+      if (!prev || (ld.isLead && !prev.isLead)) leadByNorm.set(norm, ld);
+    }
+
     let matched = 0;
     let normalized = 0;
+    let leadsSynced = 0;
     let matriz = 0;
 
     for (const c of allContacts) {
       const norm = normalizePhone(c.phone) || String(c.phone || "").replace(/\D/g, "");
       const firstConv = norm ? firstConvByNorm.get(norm) : undefined;
+      const matchedLead = norm ? leadByNorm.get(norm) : undefined;
+      const patch: Record<string, any> = {};
 
       // Normaliza chave legada (phoneNumberId numérico nu -> official:<pnid>)
       if (c.createdByInstance && !c.createdByInstance.startsWith("official:") && catalog.officialByPnid.has(c.createdByInstance)) {
-        await db.update(contactsTable)
-          .set({ createdByInstance: `official:${c.createdByInstance}` })
-          .where(eq(contactsTable.id, c.id));
+        patch.createdByInstance = `official:${c.createdByInstance}`;
         normalized++;
-        continue;
-      }
-
-      if (!c.createdByInstance && firstConv) {
+      } else if (!c.createdByInstance && firstConv) {
         const key = canonicalInstanceKey(firstConv.channel, firstConv.instanceName);
         if (key) {
-          await db.update(contactsTable)
-            .set({
-              createdByInstance: key,
-              ...(c.conversationId ? {} : { conversationId: firstConv.id }),
-            })
-            .where(eq(contactsTable.id, c.id));
+          patch.createdByInstance = key;
+          if (!c.conversationId) patch.conversationId = firstConv.id;
           matched++;
         } else {
           matriz++;
@@ -418,8 +471,29 @@ export const contactsRouter = router({
       } else if (!c.createdByInstance) {
         matriz++;
       }
+
+      // Sincroniza vínculo com o Lead + tag automática `lead_perdido` / promoção `cliente`
+      if (matchedLead && matchedLead.isLead) {
+        if (c.leadId !== matchedLead.id) patch.leadId = matchedLead.id;
+        const curTags = Array.isArray(c.tags) ? [...c.tags] : [];
+        const tagSet = new Set(curTags);
+        if (matchedLead.funnelStatus === "perdido") tagSet.add("lead_perdido");
+        else tagSet.delete("lead_perdido");
+        const nextTags = Array.from(tagSet);
+        if (nextTags.length !== curTags.length || nextTags.some((t, i) => curTags[i] !== t)) {
+          patch.tags = nextTags;
+        }
+        if (matchedLead.funnelStatus === "fechado" && c.kind !== "cliente") {
+          patch.kind = "cliente";
+        }
+        if (patch.leadId || patch.tags || patch.kind) leadsSynced++;
+      }
+
+      if (Object.keys(patch).length > 0) {
+        await db.update(contactsTable).set(patch).where(eq(contactsTable.id, c.id));
+      }
     }
-    return { total: allContacts.length, matched, normalized, matriz };
+    return { total: allContacts.length, matched, normalized, leadsSynced, matriz };
   }),
 
   /** Tipos de contato customizados (além de lead/cliente) */

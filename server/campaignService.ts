@@ -228,9 +228,237 @@ export async function executeCampaign(campaignId: number): Promise<{
 
 // ─── Resolve contacts for a campaign ────────────────────────────────────────
 
+export interface CampaignAudienceFilter {
+  funnelStatuses?: string[];
+  temperatures?: string[];
+  inactiveDaysMin?: number;
+  vehicleQuery?: string;
+  instanceKey?: string;
+  excludeWon?: boolean;
+  excludeRecentDispatchDays?: number;
+}
+
+/**
+ * Resolve público dinâmico a partir do Funil/Histórico de Leads + travas anti-spam.
+ * Se `ensureContacts=true` (na execução real), garante que todo lead elegível tenha contato na agenda.
+ */
+export async function resolveAudienceByFilter(
+  filter: CampaignAudienceFilter,
+  opts?: { filterKind?: string | null; filterTags?: string[] | null; ensureContacts?: boolean }
+): Promise<Array<{ id: number; name: string; phone: string; leadId?: number; funnelStatus?: string; vehicle?: string | null }>> {
+  const db = await getDb();
+  if (!db) return [];
+
+  const { leads: leadsTable, conversations: convsTable, vehicles: vehiclesTable, campaignDispatches } = await import("../drizzle/schema");
+  const { isNull, gte, or, ilike } = await import("drizzle-orm");
+  const { normalizePhone } = await import("./phoneNormalize");
+  const { syncLeadToContact } = await import("./db");
+
+  const hasFunnel = Array.isArray(filter.funnelStatuses) && filter.funnelStatuses.length > 0;
+  const hasTemp = Array.isArray(filter.temperatures) && filter.temperatures.length > 0;
+  const hasVeh = Boolean(filter.vehicleQuery && filter.vehicleQuery.trim().length >= 2);
+  const hasInst = Boolean(filter.instanceKey && filter.instanceKey !== "all");
+  const hasInactive = typeof filter.inactiveDaysMin === "number" && filter.inactiveDaysMin > 0;
+
+  if (!hasFunnel && !hasTemp && !hasVeh && !hasInst && !hasInactive) {
+    return [];
+  }
+
+  const leadConds: any[] = [eq(leadsTable.isLead, true)];
+  if (hasFunnel) {
+    leadConds.push(inArray(leadsTable.funnelStatus, filter.funnelStatuses as any));
+  }
+  if (hasTemp) {
+    leadConds.push(inArray(leadsTable.temperature, filter.temperatures as any));
+  }
+  if (filter.excludeWon && !(hasFunnel && filter.funnelStatuses!.includes("fechado"))) {
+    const { ne } = await import("drizzle-orm");
+    leadConds.push(ne(leadsTable.funnelStatus, "fechado" as any));
+  }
+
+  // Filtro de veículo de interesse (texto no lead OU veículo vinculado)
+  if (hasVeh) {
+    const q = `%${filter.vehicleQuery!.trim()}%`;
+    const matchedVehs = await db
+      .select({ id: vehiclesTable.id })
+      .from(vehiclesTable)
+      .where(or(ilike(vehiclesTable.brand, q), ilike(vehiclesTable.model, q), ilike(vehiclesTable.title, q), ilike(vehiclesTable.category, q))!);
+    const vIds = matchedVehs.map((v) => v.id);
+    if (vIds.length > 0) {
+      leadConds.push(or(ilike(leadsTable.vehicleInterest, q), inArray(leadsTable.vehicleId, vIds))!);
+    } else {
+      leadConds.push(ilike(leadsTable.vehicleInterest, q));
+    }
+  }
+
+  // Filtro por instância
+  if (hasInst) {
+    const inst = filter.instanceKey!;
+    const convCond = inst === "matriz"
+      ? and(eq(convsTable.channel, "whatsapp" as any), isNull(convsTable.instanceName))
+      : inst.startsWith("official:")
+        ? and(eq(convsTable.channel, "whatsapp" as any), eq(convsTable.instanceName, inst.slice("official:".length)))
+        : inst.startsWith("zernio:")
+          ? and(eq(convsTable.channel, "zernio" as any), eq(convsTable.instanceName, inst.slice("zernio:".length)))
+          : inst === "instagram"
+            ? eq(convsTable.channel, "instagram" as any)
+            : and(eq(convsTable.channel, "evolution" as any), eq(convsTable.instanceName, inst));
+    const mConvs = await db.select({ id: convsTable.id, leadId: convsTable.leadId }).from(convsTable).where(convCond);
+    if (mConvs.length === 0) return [];
+    const mLeadIds = Array.from(new Set(mConvs.map((c) => c.leadId).filter((x): x is number => x != null)));
+    const mConvIds = mConvs.map((c) => c.id);
+    const ors: any[] = [];
+    if (mLeadIds.length > 0) ors.push(inArray(leadsTable.id, mLeadIds));
+    if (mConvIds.length > 0) ors.push(inArray(leadsTable.conversationId, mConvIds));
+    if (ors.length > 0) leadConds.push(or(...ors)!);
+  }
+
+  const matchedLeads = await db.select({
+    id: leadsTable.id,
+    phone: leadsTable.phone,
+    name: leadsTable.name,
+    fullName: leadsTable.fullName,
+    funnelStatus: leadsTable.funnelStatus,
+    vehicleInterest: leadsTable.vehicleInterest,
+    conversationId: leadsTable.conversationId,
+    updatedAt: leadsTable.updatedAt,
+  }).from(leadsTable)
+    .where(and(...leadConds))
+    .limit(2000);
+
+  if (matchedLeads.length === 0) return [];
+
+  // Inatividade: checa última mensagem das conversas do lead
+  let eligibleLeads = matchedLeads;
+  if (hasInactive) {
+    const cutoffMs = Date.now() - filter.inactiveDaysMin! * 86400000;
+    const leadIds = matchedLeads.map((l) => l.id);
+    const convRows = await db.select({
+      id: convsTable.id,
+      leadId: convsTable.leadId,
+      lastMessageAt: convsTable.lastMessageAt,
+    }).from(convsTable).where(inArray(convsTable.leadId, leadIds));
+    const lastByLead = new Map<number, number>();
+    for (const c of convRows) {
+      if (c.leadId == null) continue;
+      const t = Number(c.lastMessageAt || 0);
+      if (t > (lastByLead.get(c.leadId) || 0)) lastByLead.set(c.leadId, t);
+    }
+    eligibleLeads = matchedLeads.filter((l) => {
+      const lastMs = lastByLead.get(l.id) || (l.updatedAt ? new Date(l.updatedAt).getTime() : 0);
+      return lastMs > 0 && lastMs <= cutoffMs;
+    });
+  }
+  if (eligibleLeads.length === 0) return [];
+
+  // Trava anti-spam: excluir quem já recebeu disparo nos últimos X dias
+  const recentlyDispatchedPhones = new Set<string>();
+  if (typeof filter.excludeRecentDispatchDays === "number" && filter.excludeRecentDispatchDays > 0) {
+    const since = new Date(Date.now() - filter.excludeRecentDispatchDays * 86400000);
+    const recentRows = await db
+      .select({ phone: campaignDispatches.phone })
+      .from(campaignDispatches)
+      .where(gte(campaignDispatches.createdAt, since));
+    for (const r of recentRows) {
+      const n = normalizePhone(r.phone) || String(r.phone || "").replace(/\D/g, "");
+      if (n) recentlyDispatchedPhones.add(n);
+    }
+  }
+
+  // Cruza com contatos existentes
+  const allContacts = await db.select({
+    id: contacts.id,
+    name: contacts.name,
+    phone: contacts.phone,
+    kind: contacts.kind,
+    tags: contacts.tags,
+    leadId: contacts.leadId,
+  }).from(contacts).where(eq(contacts.isActive, true));
+
+  const contactByLeadId = new Map<number, typeof allContacts[0]>();
+  const contactByNormPhone = new Map<string, typeof allContacts[0]>();
+  for (const c of allContacts) {
+    if (c.leadId != null) contactByLeadId.set(c.leadId, c);
+    const n = normalizePhone(c.phone) || String(c.phone || "").replace(/\D/g, "");
+    if (n && !contactByNormPhone.has(n)) contactByNormPhone.set(n, c);
+  }
+
+  const out: Array<{ id: number; name: string; phone: string; leadId?: number; funnelStatus?: string; vehicle?: string | null }> = [];
+  const seenPhones = new Set<string>();
+
+  for (const l of eligibleLeads) {
+    const norm = normalizePhone(l.phone) || String(l.phone || "").replace(/\D/g, "");
+    if (!norm || norm.length < 10 || seenPhones.has(norm)) continue;
+    if (recentlyDispatchedPhones.has(norm)) continue;
+
+    let ct = contactByLeadId.get(l.id) || contactByNormPhone.get(norm);
+    if (ct) {
+      if (filter.excludeWon && ct.kind === "cliente" && !(hasFunnel && filter.funnelStatuses!.includes("fechado"))) continue;
+      if (opts?.filterKind && (opts.filterKind === "lead" || opts.filterKind === "cliente") && ct.kind !== opts.filterKind) continue;
+      if (opts?.filterTags && opts.filterTags.length > 0) {
+        const cTags = Array.isArray(ct.tags) ? ct.tags : [];
+        if (!opts.filterTags.some((t) => cTags.includes(t))) continue;
+      }
+      seenPhones.add(norm);
+      out.push({
+        id: ct.id,
+        name: ct.name || l.fullName || l.name || l.phone,
+        phone: ct.phone,
+        leadId: l.id,
+        funnelStatus: l.funnelStatus || "novo",
+        vehicle: l.vehicleInterest || null,
+      });
+    } else if (opts?.ensureContacts) {
+      const createdId = await syncLeadToContact(l.id);
+      if (createdId) {
+        seenPhones.add(norm);
+        out.push({
+          id: createdId,
+          name: l.fullName || l.name || l.phone,
+          phone: norm,
+          leadId: l.id,
+          funnelStatus: l.funnelStatus || "novo",
+          vehicle: l.vehicleInterest || null,
+        });
+      }
+    } else {
+      // Prévia: mostra mesmo leads antigos que ainda terão contato criado automaticamente na hora do disparo
+      seenPhones.add(norm);
+      out.push({
+        id: -l.id,
+        name: l.fullName || l.name || l.phone,
+        phone: norm,
+        leadId: l.id,
+        funnelStatus: l.funnelStatus || "novo",
+        vehicle: l.vehicleInterest || null,
+      });
+    }
+  }
+  return out;
+}
+
 async function resolveContacts(campaign: any): Promise<Array<{ id: number; name: string; phone: string }>> {
   const db = await getDb();
   if (!db) return [];
+
+  // 0) Segmentação inteligente por Funil / Histórico de Leads (audienceFilter)
+  if (campaign.audienceFilter && typeof campaign.audienceFilter === "object") {
+    const af = campaign.audienceFilter as CampaignAudienceFilter;
+    const hasAf =
+      (af.funnelStatuses && af.funnelStatuses.length > 0) ||
+      (af.temperatures && af.temperatures.length > 0) ||
+      (af.inactiveDaysMin && af.inactiveDaysMin > 0) ||
+      (af.vehicleQuery && af.vehicleQuery.trim().length >= 2) ||
+      (af.instanceKey && af.instanceKey !== "all");
+    if (hasAf) {
+      const list = await resolveAudienceByFilter(af, {
+        filterKind: campaign.filterKind,
+        filterTags: campaign.filterTags,
+        ensureContacts: true,
+      });
+      return list.map((c) => ({ id: c.id, name: c.name, phone: c.phone }));
+    }
+  }
 
   // Filtro de público por tipo (lead | cliente), combinável com os demais
   const hasKindFilter = campaign.filterKind === "lead" || campaign.filterKind === "cliente";
@@ -276,7 +504,7 @@ async function resolveContacts(campaign: any): Promise<Array<{ id: number; name:
       .where(and(eq(contacts.isActive, true), ...kindCond));
   }
 
-  // TRAVA ANTI-ACIDENTE: sem contactIds, sem filterTags e sem filterKind →
+  // TRAVA ANTI-ACIDENTE: sem contactIds, sem filterTags, sem filterKind e sem audienceFilter →
   // nunca dispara para a base inteira por engano!
   return [];
 }

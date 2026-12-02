@@ -18,6 +18,7 @@ import {
   Users, Plus, Search, Upload, Send, Trash2, Edit, Phone, Mail,
   Tag, FileSpreadsheet, CheckCircle, XCircle, MessageSquare, Filter,
   ChevronLeft, ChevronRight, X, Download, GitMerge, AlertTriangle,
+  Target, Star, History, ExternalLink,
 } from "lucide-react";
 import * as XLSX from "xlsx";
 import { useLocation } from "wouter";
@@ -55,6 +56,14 @@ interface Contact {
   talkedInstances?: TalkedInstance[];
   acquisitionOrigin?: string | null;
   adTitle?: string | null;
+  leadSummary?: {
+    leadId: number;
+    funnelStatus: string;
+    temperature: string;
+    vehicleInterest: string | null;
+    creditApproved: string | null;
+    reactivations: number;
+  } | null;
   lastConversation?: {
     conversationId: number;
     lastMessageAt: number | null;
@@ -94,6 +103,18 @@ const SOURCE_LABELS: Record<string, string> = {
   excel: "Excel",
   whatsapp: "WhatsApp",
   lead: "Lead",
+};
+
+const CONTACT_FUNNEL_LABELS: Record<string, { label: string; cls: string }> = {
+  novo:                 { label: "Novo", cls: "border-slate-500/30 bg-slate-500/10 text-slate-600 dark:text-slate-300" },
+  interesse_definido:   { label: "Interesse", cls: "border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300" },
+  pagamento_definido:   { label: "Pagamento", cls: "border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-300" },
+  dados_pessoais:       { label: "Dados", cls: "border-indigo-500/30 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300" },
+  dados_troca:          { label: "Troca", cls: "border-cyan-500/30 bg-cyan-500/10 text-cyan-700 dark:text-cyan-300" },
+  encaminhado_vendedor: { label: "Com vendedor", cls: "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300" },
+  negociando:           { label: "Negociando", cls: "border-purple-500/30 bg-purple-500/10 text-purple-700 dark:text-purple-300" },
+  fechado:              { label: "Fechado", cls: "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" },
+  perdido:              { label: "Perdido", cls: "border-red-500/35 bg-red-500/10 text-red-600 dark:text-red-400" },
 };
 
 // ─── Main Component ─────────────────────────────────────────────
@@ -139,11 +160,12 @@ export default function ContactsPage() {
   });
   const backfillMutation = trpc.contact.backfillInstances.useMutation({
     onSuccess: (r: any) => {
-      const parts = [`${r.matched} vinculados`];
-      if (r.normalized > 0) parts.push(`${r.normalized} IDs convertidos p/ nome salvo`);
-      if (r.matriz > 0) parts.push(`${r.matriz} sem instância específica`);
-      toast.success(`Origens atualizadas: ${parts.join(", ")}.`);
+      const parts = [`${r.matched} origens vinculadas`];
+      if (r.normalized > 0) parts.push(`${r.normalized} IDs convertidos`);
+      if (r.leadsSynced > 0) parts.push(`${r.leadsSynced} leads sincronizados`);
+      toast.success(`Base atualizada: ${parts.join(", ")}.`);
       contactsQuery.refetch();
+      statsQuery.refetch();
     },
     onError: (e) => toast.error(e.message),
   });
@@ -152,6 +174,7 @@ export default function ContactsPage() {
   const [formCity, setFormCity] = useState("");
   const [selectedKind, setSelectedKind] = useState<string>(""); // filtro por tipo
   const [selectedInstance, setSelectedInstance] = useState<string>(""); // filtro por origem/instância
+  const [selectedFunnel, setSelectedFunnel] = useState<string>(""); // filtro por etapa do funil de leads
 
   // Template state
   const [selectedTemplate, setSelectedTemplate] = useState("");
@@ -211,6 +234,7 @@ export default function ContactsPage() {
   };
 
   // Queries
+  const statsQuery = trpc.contact.stats.useQuery();
   const contactsQuery = trpc.contact.list.useQuery(
     {
       search: debouncedSearch || undefined,
@@ -218,6 +242,7 @@ export default function ContactsPage() {
       source: selectedSource || undefined,
       kind: selectedKind || undefined,
       createdByInstance: selectedInstance || undefined,
+      funnelStatus: selectedFunnel || undefined,
       limit: pageSize,
       offset: page * pageSize,
       campaignParticipant: filterByCampaign === "active" ? true : undefined,
@@ -490,52 +515,68 @@ export default function ContactsPage() {
   };
 
   const totalPages = Math.ceil(total / pageSize);
+  const hasAnyFilter = Boolean(
+    search.trim() || selectedKind || selectedFunnel || selectedInstance || selectedTag || selectedSource || filterByCampaign
+  );
+  const clearAllFilters = () => {
+    setSearch("");
+    setSelectedKind("");
+    setSelectedFunnel("");
+    setSelectedInstance("");
+    setSelectedTag("");
+    setSelectedSource("");
+    setFilterByCampaign("");
+    setPage(0);
+  };
 
   if (!user) return null;
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+    <div className="p-4 md:p-6 max-w-7xl mx-auto space-y-4">
+      {/* Header limpo */}
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold flex items-center gap-2">
-            <Users className="h-6 w-6 text-primary" />
+          <h1 className="text-xl font-bold flex items-center gap-2">
+            <Users className="h-5 w-5 text-primary" />
             Agenda de Contatos
           </h1>
-          <p className="text-sm text-muted-foreground mt-1">
-            Gerencie seus contatos e envie templates de marketing
+          <p className="text-xs text-muted-foreground mt-0.5">
+            Integrada ao funil de leads, instâncias com nome salvo e disparos de campanhas.
           </p>
         </div>
-        <div className="flex gap-2 flex-wrap">
+        <div className="flex gap-1.5 flex-wrap items-center">
           <Button
             variant="outline"
             size="sm"
+            className="h-8 text-xs"
             onClick={() => setShowDuplicatesDialog(true)}
           >
-            <GitMerge className="h-4 w-4 mr-1" />
+            <GitMerge className="h-3.5 w-3.5 mr-1" />
             Duplicados
           </Button>
           <Button
             variant="outline"
             size="sm"
+            className="h-8 text-xs"
             onClick={() => syncMutation.mutate()}
             disabled={syncMutation.isPending}
           >
-            <Users className="h-4 w-4 mr-1" />
-            {syncMutation.isPending ? "Sincronizando..." : "Sincronizar Conversas"}
+            <Users className="h-3.5 w-3.5 mr-1" />
+            {syncMutation.isPending ? "Sincronizando..." : "Sincronizar"}
           </Button>
           <Button
             variant="outline"
             size="sm"
+            className="h-8 text-xs"
             onClick={() => backfillMutation.mutate()}
             disabled={backfillMutation.isPending}
-            title="Preenche a origem (instância) dos contatos antigos"
+            title="Normaliza nomes de instâncias e sincroniza leads perdidos/clientes com a agenda"
           >
-            <Filter className="h-4 w-4 mr-1" />
-            {backfillMutation.isPending ? "Vinculando..." : "Vincular origens"}
+            <Filter className="h-3.5 w-3.5 mr-1" />
+            {backfillMutation.isPending ? "Sincronizando..." : "Vincular origens & leads"}
           </Button>
-          <Button variant="outline" size="sm" onClick={() => fileInputRef.current?.click()}>
-            <Upload className="h-4 w-4 mr-1" /> Importar Excel
+          <Button variant="outline" size="sm" className="h-8 text-xs" onClick={() => fileInputRef.current?.click()}>
+            <Upload className="h-3.5 w-3.5 mr-1" /> Importar Excel
           </Button>
           <input
             ref={fileInputRef}
@@ -544,51 +585,115 @@ export default function ContactsPage() {
             className="hidden"
             onChange={handleFileUpload}
           />
-          {selectedContacts.size > 0 && (
-            <>
-              <Button size="sm" variant="default" onClick={() => setShowTemplateDialog(true)}>
-                <Send className="h-4 w-4 mr-1" /> Enviar Template ({selectedContacts.size})
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => setShowBulkCampaignDialog(true)}>
-                <MessageSquare className="h-4 w-4 mr-1" /> Adicionar a Campanha ({selectedContacts.size})
-              </Button>
-            </>
-          )}
-          <Button size="sm" onClick={() => { resetForm(); setShowCreateDialog(true); }}>
-            <Plus className="h-4 w-4 mr-1" /> Novo Contato
+          <Button size="sm" className="h-8 text-xs" onClick={() => { resetForm(); setShowCreateDialog(true); }}>
+            <Plus className="h-3.5 w-3.5 mr-1" /> Novo Contato
           </Button>
         </div>
       </div>
 
-      {/* Filters */}
+      {/* KPIs Interativos */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+        <button
+          type="button"
+          onClick={clearAllFilters}
+          className={`text-left rounded-xl border p-3 bg-card transition-colors hover:bg-accent/30 ${!hasAnyFilter ? "border-primary/50 ring-1 ring-primary/20" : "border-border"}`}
+        >
+          <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+            <span>Total na Agenda</span><Users className="h-3.5 w-3.5 text-primary" />
+          </div>
+          <div className="text-xl font-bold mt-0.5">{statsQuery.data?.total ?? total}</div>
+          <div className="text-[11px] text-muted-foreground">{hasAnyFilter ? `${total} no filtro atual` : "contatos ativos"}</div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => { setSelectedKind(selectedKind === "lead" ? "" : "lead"); setSelectedFunnel(""); setPage(0); }}
+          className={`text-left rounded-xl border p-3 bg-card transition-colors hover:bg-sky-500/[0.04] ${selectedKind === "lead" && !selectedFunnel ? "border-sky-500/60 bg-sky-500/[0.04]" : "border-border"}`}
+        >
+          <div className="flex items-center justify-between text-[11px] text-sky-600">
+            <span>Leads</span><Target className="h-3.5 w-3.5" />
+          </div>
+          <div className="text-xl font-bold mt-0.5 text-sky-600">{statsQuery.data?.leads ?? 0}</div>
+          <div className="text-[11px] text-muted-foreground">potenciais compradores</div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => { setSelectedKind(selectedKind === "cliente" ? "" : "cliente"); setSelectedFunnel(""); setPage(0); }}
+          className={`text-left rounded-xl border p-3 bg-card transition-colors hover:bg-emerald-500/[0.04] ${selectedKind === "cliente" ? "border-emerald-500/60 bg-emerald-500/[0.04]" : "border-border"}`}
+        >
+          <div className="flex items-center justify-between text-[11px] text-emerald-600">
+            <span>Clientes (Pós-venda)</span><Star className="h-3.5 w-3.5" />
+          </div>
+          <div className="text-xl font-bold mt-0.5 text-emerald-600">{statsQuery.data?.clientes ?? 0}</div>
+          <div className="text-[11px] text-muted-foreground">já compraram na loja</div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => { setSelectedFunnel(selectedFunnel === "perdido" ? "" : "perdido"); setSelectedKind(""); setPage(0); }}
+          className={`text-left rounded-xl border p-3 bg-card transition-colors hover:bg-amber-500/[0.04] ${selectedFunnel === "perdido" ? "border-amber-500/60 bg-amber-500/[0.04]" : "border-border"}`}
+        >
+          <div className="flex items-center justify-between text-[11px] text-amber-600">
+            <span>Perdidos (Repescagem)</span><History className="h-3.5 w-3.5" />
+          </div>
+          <div className="text-xl font-bold mt-0.5 text-amber-600">{statsQuery.data?.lostLeads ?? 0}</div>
+          <div className="text-[11px] text-muted-foreground">prontos p/ campanha</div>
+        </button>
+      </div>
+
+      {/* Barra de Filtros Organizada (2 linhas limpas) */}
       <Card>
-        <CardContent className="pt-4 pb-3">
-          <div className="flex flex-col sm:flex-row gap-3">
-            <div className="relative flex-1">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+        <CardContent className="p-3 space-y-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2">
+            <div className="relative lg:col-span-4">
+              <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
               <Input
-                placeholder="Buscar por nome, telefone, CPF, cidade, e-mail, veículo ou tag..."
+                placeholder="Buscar nome, tel, CPF, cidade, e-mail, carro ou tag..."
                 value={search}
                 onChange={e => { setSearch(e.target.value); setPage(0); }}
-                className="pl-9"
+                className="pl-8 h-8 text-xs"
               />
+              {search && (
+                <button type="button" onClick={() => setSearch("")} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
-            <Select value={selectedKind || "all"} onValueChange={v => { setSelectedKind(v === "all" ? "" : v); setPage(0); }}>
-              <SelectTrigger className="w-[140px]">
-                <SelectValue placeholder="Tipo" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">Todos os tipos</SelectItem>
-                {allKinds.map(k => (
-                  <SelectItem key={k} value={k}>
-                    {k === "lead" ? "🎯 Leads" : k === "cliente" ? "⭐ Clientes" : `🏷 ${k.charAt(0).toUpperCase() + k.slice(1)}`}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            {(allInstances || []).length > 0 && (
+
+            <div className="lg:col-span-2">
+              <Select value={selectedKind || "all"} onValueChange={v => { setSelectedKind(v === "all" ? "" : v); setPage(0); }}>
+                <SelectTrigger className="h-8 text-xs">
+                  <SelectValue placeholder="Tipo" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Todos os tipos</SelectItem>
+                  {allKinds.map(k => (
+                    <SelectItem key={k} value={k}>
+                      {k === "lead" ? "🎯 Leads" : k === "cliente" ? "⭐ Clientes" : `🏷 ${k.charAt(0).toUpperCase() + k.slice(1)}`}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="lg:col-span-3">
+              <Select value={selectedFunnel || "all"} onValueChange={v => { setSelectedFunnel(v === "all" ? "" : v); setPage(0); }}>
+                <SelectTrigger className="h-8 text-xs">
+                  <SelectValue placeholder="Etapa do Funil" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Funil: Todas etapas</SelectItem>
+                  {Object.entries(CONTACT_FUNNEL_LABELS).map(([k, v]) => (
+                    <SelectItem key={k} value={k}>{k === "perdido" ? "❌ " : k === "fechado" ? "✅ " : ""}{v.label}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="lg:col-span-3">
               <Select value={selectedInstance || "all"} onValueChange={v => { setSelectedInstance(v === "all" ? "" : v); setPage(0); }}>
-                <SelectTrigger className="w-[190px]">
+                <SelectTrigger className="h-8 text-xs">
                   <SelectValue placeholder="Instância" />
                 </SelectTrigger>
                 <SelectContent>
@@ -601,10 +706,13 @@ export default function ContactsPage() {
                   <SelectItem value="instagram">Instagram</SelectItem>
                 </SelectContent>
               </Select>
-            )}
-            <Select value={selectedTag} onValueChange={v => { setSelectedTag(v === "all" ? "" : v); setPage(0); }}>
-              <SelectTrigger className="w-[180px]">
-                <Tag className="h-4 w-4 mr-1" />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Select value={selectedTag || "all"} onValueChange={v => { setSelectedTag(v === "all" ? "" : v); setPage(0); }}>
+              <SelectTrigger className="w-[160px] h-7 text-xs">
+                <Tag className="h-3 w-3 mr-1" />
                 <SelectValue placeholder="Tag" />
               </SelectTrigger>
               <SelectContent>
@@ -614,26 +722,28 @@ export default function ContactsPage() {
                 ))}
               </SelectContent>
             </Select>
-            <Select value={selectedSource} onValueChange={v => { setSelectedSource(v === "all" ? "" : v); setPage(0); }}>
-              <SelectTrigger className="w-[150px]">
-                <Filter className="h-4 w-4 mr-1" />
-                <SelectValue placeholder="Origem" />
+
+            <Select value={selectedSource || "all"} onValueChange={v => { setSelectedSource(v === "all" ? "" : v); setPage(0); }}>
+              <SelectTrigger className="w-[140px] h-7 text-xs">
+                <Filter className="h-3 w-3 mr-1" />
+                <SelectValue placeholder="Cadastro" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="all">Todas</SelectItem>
+                <SelectItem value="all">Cadastro: Todos</SelectItem>
+                <SelectItem value="whatsapp">WhatsApp</SelectItem>
                 <SelectItem value="manual">Manual</SelectItem>
                 <SelectItem value="excel">Excel</SelectItem>
-                <SelectItem value="whatsapp">WhatsApp</SelectItem>
                 <SelectItem value="lead">Lead</SelectItem>
               </SelectContent>
             </Select>
+
             <Select value={filterByCampaign || "all"} onValueChange={v => { setFilterByCampaign(v === "all" ? "" : v); setPage(0); }}>
-              <SelectTrigger className="w-[200px]">
-                <MessageSquare className="h-4 w-4 mr-1" />
+              <SelectTrigger className="w-[190px] h-7 text-xs">
+                <MessageSquare className="h-3 w-3 mr-1" />
                 <SelectValue placeholder="Campanhas" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="all">Todos os contatos</SelectItem>
+                <SelectItem value="all">Campanhas: Todas</SelectItem>
                 <SelectItem value="active">Participaram de campanhas</SelectItem>
                 {campaignsQuery.data?.campaigns?.map((campaign: any) => (
                   <SelectItem key={campaign.id} value={campaign.id.toString()}>
@@ -642,99 +752,143 @@ export default function ContactsPage() {
                 ))}
               </SelectContent>
             </Select>
+
             <Select value={pageSize.toString()} onValueChange={v => { setPageSize(Number(v)); setPage(0); }}>
-              <SelectTrigger className="w-[130px]">
+              <SelectTrigger className="w-[120px] h-7 text-xs">
                 <SelectValue placeholder="Por página" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="50">50 por página</SelectItem>
-                <SelectItem value="100">100 por página</SelectItem>
-                <SelectItem value="500">500 por página</SelectItem>
-                <SelectItem value="1000">1000 por página</SelectItem>
+                <SelectItem value="50">50 / página</SelectItem>
+                <SelectItem value="100">100 / página</SelectItem>
+                <SelectItem value="200">200 / página</SelectItem>
               </SelectContent>
             </Select>
+
+            {hasAnyFilter && (
+              <Button size="sm" variant="ghost" className="h-7 text-xs text-muted-foreground hover:text-foreground ml-auto" onClick={clearAllFilters}>
+                <X className="h-3.5 w-3.5 mr-1" /> Limpar filtros
+              </Button>
+            )}
           </div>
         </CardContent>
       </Card>
 
-      {/* Stats */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <Card>
-          <CardContent className="pt-4 pb-3 text-center">
-            <div className="text-2xl font-bold">{total}</div>
-            <div className="text-xs text-muted-foreground">Total</div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="pt-4 pb-3 text-center">
-            <div className="text-2xl font-bold">{selectedContacts.size}</div>
-            <div className="text-xs text-muted-foreground">Selecionados</div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="pt-4 pb-3 text-center">
-            <div className="text-2xl font-bold">{tags.length}</div>
-            <div className="text-xs text-muted-foreground">Tags</div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="pt-4 pb-3 text-center">
-            <div className="text-2xl font-bold">{approvedTemplates.length}</div>
-            <div className="text-xs text-muted-foreground">Templates</div>
-          </CardContent>
-        </Card>
-      </div>
+      {/* Barra de ações em lote quando há contatos marcados */}
+      {selectedContacts.size > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl border border-primary/40 bg-primary/5 text-xs">
+          <span className="font-medium text-foreground">
+            <strong>{selectedContacts.size}</strong> contato(s) selecionado(s)
+          </span>
+          <div className="flex items-center gap-2">
+            <Button size="sm" className="h-7 text-xs" onClick={() => setShowBulkCampaignDialog(true)}>
+              <MessageSquare className="h-3.5 w-3.5 mr-1" /> Adicionar à Campanha
+            </Button>
+            {templatesConfigured.data && approvedTemplates.length > 0 && (
+              <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => setShowTemplateDialog(true)}>
+                <Send className="h-3.5 w-3.5 mr-1" /> Enviar Template
+              </Button>
+            )}
+            <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => setSelectedContacts(new Set())}>
+              Limpar seleção
+            </Button>
+          </div>
+        </div>
+      )}
 
-      {/* Contacts Table */}
-      <Card>
+      {/* Contacts Table — layout limpo e sem aperto */}
+      <Card className="overflow-hidden">
         <CardContent className="p-0">
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
-                <tr className="border-b bg-muted/50">
+                <tr className="border-b bg-muted/40 text-[11px] uppercase tracking-wider text-muted-foreground">
                   <th className="p-3 text-left w-10">
                     <Checkbox
                       checked={contacts.length > 0 && selectedContacts.size === contacts.length}
                       onCheckedChange={toggleSelectAll}
                     />
                   </th>
-                  <th className="p-3 text-left font-medium">Nome / Instâncias</th>
-                  <th className="p-3 text-left font-medium">Telefone</th>
-                  <th className="p-3 text-left font-medium hidden md:table-cell">Email</th>
-                  <th className="p-3 text-left font-medium hidden lg:table-cell">Tags</th>
-                  <th className="p-3 text-left font-medium hidden sm:table-cell">Origem</th>
-                  <th className="p-3 text-left font-medium hidden md:table-cell">Campanhas</th>
-                  <th className="p-3 text-right font-medium">Ações</th>
+                  <th className="p-3 text-left font-semibold">Contato & Funil</th>
+                  <th className="p-3 text-left font-semibold">Telefone / Email</th>
+                  <th className="p-3 text-left font-semibold hidden md:table-cell">Instâncias</th>
+                  <th className="p-3 text-left font-semibold hidden sm:table-cell">Origem</th>
+                  <th className="p-3 text-left font-semibold hidden lg:table-cell">Tags & Campanhas</th>
+                  <th className="p-3 text-right font-semibold">Ações</th>
                 </tr>
               </thead>
               <tbody>
                 {contactsQuery.isLoading ? (
-                  <tr><td colSpan={8} className="p-8 text-center text-muted-foreground">Carregando...</td></tr>
+                  <tr><td colSpan={7} className="p-10 text-center text-muted-foreground text-xs">Carregando contatos...</td></tr>
                 ) : contacts.length === 0 ? (
-                  <tr><td colSpan={8} className="p-8 text-center text-muted-foreground">
-                    Nenhum contato encontrado. Crie um novo ou importe via Excel.
+                  <tr><td colSpan={7} className="p-10 text-center text-muted-foreground text-xs">
+                    Nenhum contato encontrado para os filtros selecionados.
                   </td></tr>
                 ) : contacts.map(contact => {
                   const talked = contact.talkedInstances || [];
                   const originLabel = contact.originInstance?.label || contact.originInstanceLabel || SOURCE_LABELS[contact.source] || contact.source;
+                  const funnelInfo = contact.leadSummary?.funnelStatus ? CONTACT_FUNNEL_LABELS[contact.leadSummary.funnelStatus] : null;
+                  const activeCampaigns = campaignsQuery.data?.campaigns?.filter((c: any) =>
+                    (c.contactIds || []).includes(contact.id) && (c.status === "running" || c.status === "scheduled")
+                  ) || [];
+
                   return (
-                  <tr key={contact.id} className="border-b hover:bg-muted/30 transition-colors">
-                    <td className="p-3">
+                  <tr key={contact.id} className="border-b border-border/60 hover:bg-muted/25 transition-colors">
+                    <td className="p-3 align-top">
                       <Checkbox
                         checked={selectedContacts.has(contact.id)}
                         onCheckedChange={() => toggleSelect(contact.id)}
                       />
                     </td>
-                    <td className="p-3">
-                      <div className="font-medium flex items-center gap-1.5 flex-wrap">
+                    <td className="p-3 align-top">
+                      <div className="font-semibold text-sm flex items-center gap-1.5 flex-wrap">
                         <span>{contact.name}</span>
-                        <Badge variant="outline" className={`text-[10px] px-1.5 ${contact.kind === "cliente" ? "border-green-500/50 text-green-600" : contact.kind === "lead" ? "border-sky-500/50 text-sky-600" : "border-violet-500/50 text-violet-600"}`}>
-                          {contact.kind === "cliente" ? "⭐ Cliente" : contact.kind === "lead" ? "Lead" : `🏷 ${contact.kind}`}
+                        <Badge variant="outline" className={`text-[10px] px-1.5 py-0 ${contact.kind === "cliente" ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" : contact.kind === "lead" ? "border-sky-500/40 text-sky-600" : "border-violet-500/50 text-violet-600"}`}>
+                          {contact.kind === "cliente" ? "⭐ Cliente" : contact.kind === "lead" ? "Lead" : contact.kind}
                         </Badge>
+                        {funnelInfo && (
+                          <Badge variant="outline" className={`text-[10px] px-1.5 py-0 ${funnelInfo.cls}`}>
+                            {funnelInfo.label}
+                          </Badge>
+                        )}
                       </div>
-                      {/* Trilha das instâncias que conversaram (sempre com o nome salvo, clicável) */}
-                      {talked.length > 0 && (
-                        <div className="flex items-center gap-1 flex-wrap mt-1">
+                      {contact.purchasedVehicle ? (
+                        <div className="text-xs text-emerald-600 dark:text-emerald-400 font-medium truncate max-w-[280px] mt-0.5">
+                          🚗 Comprou: {contact.purchasedVehicle}
+                          {contact.lastDealValue ? ` · R$ ${Number(contact.lastDealValue).toLocaleString("pt-BR")}` : ""}
+                        </div>
+                      ) : contact.leadSummary?.vehicleInterest && contact.leadSummary.vehicleInterest !== "não definido" ? (
+                        <div className="text-xs text-primary/90 truncate max-w-[280px] mt-0.5">
+                          🚗 Interesse: {contact.leadSummary.vehicleInterest}
+                        </div>
+                      ) : null}
+                      {contact.lastConversation?.lastMessageAt && (
+                        <div className="text-[11px] text-muted-foreground truncate max-w-[300px] mt-0.5">
+                          💬 {formatDistanceToNow(new Date(contact.lastConversation.lastMessageAt), { addSuffix: true, locale: ptBR })}
+                          {contact.lastConversation.instanceLabel ? ` · ${contact.lastConversation.instanceLabel}` : ""}
+                          {contact.lastConversation.preview ? ` — ${contact.lastConversation.preview.slice(0, 42)}` : ""}
+                        </div>
+                      )}
+                      {contact.cpf && (
+                        <div className="text-[10px] text-muted-foreground font-mono mt-0.5">CPF: {isAdmin ? contact.cpf : maskCpf(contact.cpf)}</div>
+                      )}
+                    </td>
+
+                    <td className="p-3 align-top">
+                      <div className="flex items-center gap-1.5">
+                        <Phone className="h-3 w-3 text-muted-foreground shrink-0" />
+                        <span className="font-mono text-xs">{formatPhone(contact.phone)}</span>
+                      </div>
+                      {contact.email && (
+                        <div className="flex items-center gap-1.5 mt-1 text-muted-foreground">
+                          <Mail className="h-3 w-3 shrink-0" />
+                          <span className="text-[11px] truncate max-w-[180px]">{contact.email}</span>
+                        </div>
+                      )}
+                    </td>
+
+                    <td className="p-3 align-top hidden md:table-cell">
+                      {talked.length > 0 ? (
+                        <div className="flex items-center gap-1 flex-wrap max-w-[230px]">
                           {talked.map((inst, idx) => (
                             <span key={`${inst.key}-${idx}`} className="inline-flex items-center gap-1">
                               {idx > 0 && <span className="text-[10px] text-muted-foreground">→</span>}
@@ -742,62 +896,23 @@ export default function ContactsPage() {
                                 type="button"
                                 onClick={() => setLocation(`/inbox?conv=${inst.conversationId}`)}
                                 title={`Abrir conversa em ${inst.label} (${inst.channelType})`}
-                                className={`inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded border transition-colors hover:brightness-95 ${
+                                className={`inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-md border font-medium transition-colors hover:brightness-95 ${
                                   idx === 0
                                     ? "border-blue-500/35 bg-blue-500/10 text-blue-700 dark:text-blue-300"
                                     : "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
                                 }`}
                               >
-                                📱 {inst.label}
+                                {inst.label}
                               </button>
                             </span>
                           ))}
                         </div>
-                      )}
-                      {contact.purchasedVehicle && (
-                        <div className="text-xs text-green-600 truncate max-w-[240px] mt-0.5">
-                          🚗 {contact.purchasedVehicle}
-                          {contact.lastDealValue ? ` — R$ ${Number(contact.lastDealValue).toLocaleString("pt-BR")}` : ""}
-                        </div>
-                      )}
-                      {contact.lastConversation?.lastMessageAt && (
-                        <div className="text-xs text-muted-foreground truncate max-w-[260px] mt-0.5">
-                          💬 {formatDistanceToNow(new Date(contact.lastConversation.lastMessageAt), { addSuffix: true, locale: ptBR })}
-                          {contact.lastConversation.instanceLabel ? ` · ${contact.lastConversation.instanceLabel}` : ""}
-                          {contact.lastConversation.preview ? ` — ${contact.lastConversation.preview.slice(0, 38)}` : ""}
-                        </div>
-                      )}
-                      {contact.cpf && (
-                        <div className="text-[10px] text-muted-foreground font-mono">CPF: {isAdmin ? contact.cpf : maskCpf(contact.cpf)}</div>
-                      )}
-                      {contact.notes && !contact.lastConversation && (
-                        <div className="text-xs text-muted-foreground truncate max-w-[200px]">{contact.notes}</div>
-                      )}
-                    </td>
-                    <td className="p-3">
-                      <div className="flex items-center gap-1">
-                        <Phone className="h-3 w-3 text-muted-foreground" />
-                        <span className="font-mono text-xs">{formatPhone(contact.phone)}</span>
-                      </div>
-                    </td>
-                    <td className="p-3 hidden md:table-cell">
-                      {contact.email ? (
-                        <div className="flex items-center gap-1">
-                          <Mail className="h-3 w-3 text-muted-foreground" />
-                          <span className="text-xs">{contact.email}</span>
-                        </div>
                       ) : (
-                        <span className="text-xs text-muted-foreground">-</span>
+                        <span className="text-xs text-muted-foreground">—</span>
                       )}
                     </td>
-                    <td className="p-3 hidden lg:table-cell">
-                      <div className="flex gap-1 flex-wrap">
-                        {(contact.tags || []).map(tag => (
-                          <Badge key={tag} variant="secondary" className="text-xs">{tag}</Badge>
-                        ))}
-                      </div>
-                    </td>
-                    <td className="p-3 hidden sm:table-cell">
+
+                    <td className="p-3 align-top hidden sm:table-cell">
                       <div className="flex flex-col gap-1 items-start">
                         <Badge variant="outline" className="text-[11px] font-medium">
                           {originLabel}
@@ -811,52 +926,60 @@ export default function ContactsPage() {
                             📣 {contact.acquisitionOrigin}
                           </Badge>
                         )}
-                        {!contact.acquisitionOrigin && contact.source !== "whatsapp" && contact.originInstance?.key !== contact.source && (
-                          <span className="text-[10px] text-muted-foreground">
-                            via {SOURCE_LABELS[contact.source] || contact.source}
-                          </span>
-                        )}
                       </div>
                     </td>
-                    <td className="p-3 hidden md:table-cell">
+
+                    <td className="p-3 align-top hidden lg:table-cell">
                       <div className="flex flex-col gap-1 items-start">
-                        {(() => {
-                          const activeCampaigns = campaignsQuery.data?.campaigns?.filter((c: any) =>
-                            (c.contactIds || []).includes(contact.id) && (c.status === "running" || c.status === "scheduled")
-                          ) || [];
-                          return (
-                            <>
-                              {activeCampaigns.map((campaign: any) => (
-                                <Badge key={campaign.id} variant="default" className="text-[10px] bg-blue-600 hover:bg-blue-700">
-                                  {campaign.name}
-                                </Badge>
-                              ))}
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                className="h-6 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
-                                onClick={() => openCampaignDialog(contact)}
-                              >
-                                <MessageSquare className="h-3 w-3 mr-1" />
-                                Gerenciar
-                              </Button>
-                            </>
-                          );
-                        })()}
+                        <div className="flex gap-1 flex-wrap">
+                          {(contact.tags || []).map(tag => (
+                            <Badge
+                              key={tag}
+                              variant="secondary"
+                              className={`text-[10px] px-1.5 py-0 ${tag === "lead_perdido" ? "bg-red-500/10 text-red-600 border border-red-500/30" : ""}`}
+                            >
+                              {tag}
+                            </Badge>
+                          ))}
+                          {activeCampaigns.map((campaign: any) => (
+                            <Badge key={campaign.id} variant="default" className="text-[10px] px-1.5 py-0 bg-blue-600 hover:bg-blue-700">
+                              📣 {campaign.name}
+                            </Badge>
+                          ))}
+                        </div>
+                        <button
+                          type="button"
+                          className="text-[10px] text-muted-foreground hover:text-primary inline-flex items-center gap-1"
+                          onClick={() => openCampaignDialog(contact)}
+                        >
+                          + Gerenciar campanhas
+                        </button>
                       </div>
                     </td>
-                    <td className="p-3 text-right">
-                      <div className="flex items-center justify-end gap-1">
+
+                    <td className="p-3 align-top text-right">
+                      <div className="flex items-center justify-end gap-0.5">
                         <Button
                           variant="ghost"
                           size="icon"
                           className="h-7 w-7 text-primary"
-                          title="Iniciar conversa"
+                          title="Iniciar / abrir conversa"
                           onClick={() => handleStartConversation(contact)}
                           disabled={startConvMutation.isPending}
                         >
                           <MessageSquare className="h-3.5 w-3.5" />
                         </Button>
+                        {contact.leadSummary?.leadId && (
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-7 w-7 text-amber-600"
+                            title="Abrir histórico no Funil de Leads"
+                            onClick={() => setLocation(`/leads?lead=${contact.leadSummary!.leadId}`)}
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
                         {templatesConfigured.data && approvedTemplates.length > 0 && (
                           <Button
                             variant="ghost"
@@ -875,10 +998,10 @@ export default function ContactsPage() {
                             <Send className="h-3.5 w-3.5" />
                           </Button>
                         )}
-                        <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEdit(contact)}>
+                        <Button variant="ghost" size="icon" className="h-7 w-7" title="Editar contato" onClick={() => openEdit(contact)}>
                           <Edit className="h-3.5 w-3.5" />
                         </Button>
-                        <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => handleDelete(contact.id)}>
+                        <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" title="Remover contato" onClick={() => handleDelete(contact.id)}>
                           <Trash2 className="h-3.5 w-3.5" />
                         </Button>
                       </div>

@@ -30,24 +30,92 @@ export const leadRouter = router({
         .where(input.phone ? orOp(where, eq(convTable.phone, input.phone))! : where)
         .orderBy(descOp(convTable.lastMessageAt))
         .limit(20);
-      // Nome cadastrado das instâncias Zernio (accountId → Deivid, etc.)
-      let zernioNameByAccount = new Map<string, string>();
-      try {
-        const { zernioInstances } = await import("../../drizzle/schema");
-        const zi = await db.select().from(zernioInstances);
-        zernioNameByAccount = new Map(zi.map(z => [z.accountId, z.displayName || z.phone || z.accountId]));
-      } catch { /* tabela pode não existir */ }
-      return rows.map((c: any) => ({
-        conversationId: c.id,
-        source: conversationSourceValue(c),
-        channel: c.channel,
-        instanceName: c.instanceName,
-        label: c.channel === "zernio" ? `Zernio: ${zernioNameByAccount.get(c.instanceName || "") || "Recepção"}`
-          : c.channel === "evolution" ? `Vendedor: ${c.instanceName || ""}`
-          : c.channel === "whatsapp" && c.instanceName ? `Oficial ${c.instanceName}`
-          : "Matriz (oficial)",
-        lastMessageAt: c.lastMessageAt,
-      }));
+      const { loadInstanceCatalog, resolveConversationInstance } = await import("../instanceNames");
+      const catalog = await loadInstanceCatalog(db);
+      return rows.map((c: any) => {
+        const resolved = resolveConversationInstance(catalog, c.channel, c.instanceName);
+        return {
+          conversationId: c.id,
+          source: conversationSourceValue(c),
+          channel: c.channel,
+          instanceName: c.instanceName,
+          label: `${resolved.label} (${resolved.channelType})`,
+          lastMessageAt: c.lastMessageAt,
+        };
+      });
+    }),
+
+  /** Contadores REAIS do banco por etapa do funil (sem o limite de 300) */
+  funnelCounts: protectedProcedure.query(async ({ ctx }) => {
+    const db = await getDb();
+    if (!db) return { total: 0, discardedTotal: 0, byFunnel: {} as Record<string, number> };
+    const { leads: leadsTable, conversations: convsTable } = await import("../../drizzle/schema");
+    const { sql: sqlOp, eq: eqOp } = await import("drizzle-orm");
+
+    const memberL = await currentTeamMember(ctx);
+    if (memberL && memberL.cargo === "vendedor") {
+      // Escopo do vendedor: conta apenas leads dele ou das instâncias dele
+      const { allowedInboxSourcesForMember } = await import("../db");
+      const allowedSet = new Set(await allowedInboxSourcesForMember(memberL.id));
+      const [allLeads, allConvs] = await Promise.all([
+        db.select({ id: leadsTable.id, funnelStatus: leadsTable.funnelStatus, isLead: leadsTable.isLead, ownerId: leadsTable.ownerId }).from(leadsTable),
+        db.select({ leadId: convsTable.leadId, channel: convsTable.channel, instanceName: convsTable.instanceName }).from(convsTable),
+      ]);
+      const allowedLeadIds = new Set<number>();
+      for (const c of allConvs) {
+        if (c.leadId != null && allowedSet.has(conversationSourceValue(c as any))) allowedLeadIds.add(c.leadId);
+      }
+      const byFunnel: Record<string, number> = {};
+      let total = 0;
+      let discardedTotal = 0;
+      for (const l of allLeads) {
+        if (l.ownerId !== memberL.id && !allowedLeadIds.has(l.id)) continue;
+        if (!l.isLead) { discardedTotal++; continue; }
+        const st = l.funnelStatus || "novo";
+        byFunnel[st] = (byFunnel[st] || 0) + 1;
+        total++;
+      }
+      return { total, discardedTotal, byFunnel };
+    }
+
+    const [funnelRows, discRows] = await Promise.all([
+      db.select({
+        funnelStatus: leadsTable.funnelStatus,
+        cnt: sqlOp<number>`count(*)`,
+      }).from(leadsTable)
+        .where(eqOp(leadsTable.isLead, true))
+        .groupBy(leadsTable.funnelStatus),
+      db.select({ cnt: sqlOp<number>`count(*)` })
+        .from(leadsTable)
+        .where(eqOp(leadsTable.isLead, false)),
+    ]);
+
+    const byFunnel: Record<string, number> = {};
+    let total = 0;
+    for (const r of funnelRows) {
+      const k = r.funnelStatus || "novo";
+      const n = Number(r.cnt || 0);
+      byFunnel[k] = n;
+      total += n;
+    }
+    return { total, discardedTotal: Number(discRows[0]?.cnt || 0), byFunnel };
+  }),
+
+  /** Garante contato vinculado para os leads selecionados e devolve contactIds p/ disparar campanha */
+  prepareContactsForCampaign: adminProcedure
+    .input(z.object({ leadIds: z.array(z.number()).min(1).max(1000) }))
+    .mutation(async ({ input }) => {
+      const { syncLeadToContact } = await import("../db");
+      const contactIds: number[] = [];
+      const seen = new Set<number>();
+      for (const leadId of input.leadIds) {
+        const cid = await syncLeadToContact(leadId);
+        if (cid && !seen.has(cid)) {
+          seen.add(cid);
+          contactIds.push(cid);
+        }
+      }
+      return { contactIds, total: contactIds.length };
     }),
 
   /** Marca que o contato NÃO é lead (fornecedor, colega, etc.) — tira do funil */
@@ -239,24 +307,71 @@ export const leadRouter = router({
       return rows;
     }),
 
-  /** List leads with conversation data, vehicle, agent, and latest summary preview */
+  /** List leads with conversation data, vehicle, agent, cycles, and latest summary preview */
   listWithDetails: protectedProcedure
     .input(z.object({
       status: z.string().optional(),
+      funnelStatus: z.string().optional(), // filtro direto no SQL (traz TODOS perdidos/fechados do histórico!)
+      temperature: z.string().optional(),
+      creditFilter: z.string().optional(), // sim | nao | naoavaliado
+      dateFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+      dateTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+      instance: z.string().optional(), // chave canônica ("official:...", "matriz", "<evoName>", "instagram")
       discarded: z.boolean().optional(),
       search: z.string().optional(),
-      limit: z.number().min(1).max(500).optional(),
+      limit: z.number().min(1).max(1000).optional(),
+      offset: z.number().min(0).optional(),
     }).optional())
     .query(async ({ input, ctx }) => {
       const db = await getDb();
       if (!db) return [];
-      const { leads: leadsTable, conversations: convsTable, leadSummaries: summariesTable, vehicles: vehiclesTable, teamMembers: membersTable, sellerAssignments: assignmentsTable, sellers: sellersTable, rescueAttempts: rescueTable } = await import("../../drizzle/schema");
-      const { eq, desc, inArray, and: andOp, or: orOp, ilike, sql: sqlOp } = await import("drizzle-orm");
+      const { leads: leadsTable, conversations: convsTable, leadSummaries: summariesTable, vehicles: vehiclesTable, teamMembers: membersTable, sellerAssignments: assignmentsTable, sellers: sellersTable, rescueAttempts: rescueTable, contacts: contactsTable } = await import("../../drizzle/schema");
+      const { eq, desc, inArray, and: andOp, or: orOp, ilike, sql: sqlOp, gte: gteOp, lte: lteOp, isNull: isNullOp } = await import("drizzle-orm");
+      const { loadInstanceCatalog, resolveConversationInstance } = await import("../instanceNames");
 
       // discarded=true → aba "Não é lead" (isLead=false); senão só os leads reais
       const whereConds: any[] = [eq(leadsTable.isLead, input?.discarded ? false : true)];
       if (input?.status && input.status !== "all" && !input?.discarded) {
         whereConds.push(eq(leadsTable.status, input.status as any));
+      }
+      if (input?.funnelStatus && input.funnelStatus !== "all" && !input?.discarded) {
+        whereConds.push(eq(leadsTable.funnelStatus, input.funnelStatus as any));
+      }
+      if (input?.temperature && input.temperature !== "all") {
+        whereConds.push(eq(leadsTable.temperature, input.temperature as any));
+      }
+      if (input?.creditFilter && input.creditFilter !== "all") {
+        if (input.creditFilter === "sim" || input.creditFilter === "nao") {
+          whereConds.push(eq(leadsTable.creditApproved, input.creditFilter));
+        } else if (input.creditFilter === "naoavaliado") {
+          whereConds.push(isNullOp(leadsTable.creditApproved));
+        }
+      }
+      if (input?.dateFrom) {
+        whereConds.push(gteOp(leadsTable.createdAt, new Date(`${input.dateFrom}T00:00:00.000-03:00`)));
+      }
+      if (input?.dateTo) {
+        whereConds.push(lteOp(leadsTable.createdAt, new Date(`${input.dateTo}T23:59:59.999-03:00`)));
+      }
+      if (input?.instance && input.instance !== "all") {
+        const inst = input.instance;
+        const convCond = inst === "matriz"
+          ? andOp(eq(convsTable.channel, "whatsapp" as any), isNullOp(convsTable.instanceName))
+          : inst.startsWith("official:")
+            ? andOp(eq(convsTable.channel, "whatsapp" as any), eq(convsTable.instanceName, inst.slice("official:".length)))
+            : inst.startsWith("zernio:")
+              ? andOp(eq(convsTable.channel, "zernio" as any), eq(convsTable.instanceName, inst.slice("zernio:".length)))
+              : inst === "instagram"
+                ? eq(convsTable.channel, "instagram" as any)
+                : andOp(eq(convsTable.channel, "evolution" as any), eq(convsTable.instanceName, inst));
+        const matchingConvs = await db.select({ id: convsTable.id, leadId: convsTable.leadId }).from(convsTable).where(convCond);
+        if (matchingConvs.length === 0) return [];
+        const mLeadIds = Array.from(new Set(matchingConvs.map((c) => c.leadId).filter((x): x is number => x != null)));
+        const mConvIds = matchingConvs.map((c) => c.id);
+        const instOrs: any[] = [];
+        if (mLeadIds.length > 0) instOrs.push(inArray(leadsTable.id, mLeadIds));
+        if (mConvIds.length > 0) instOrs.push(inArray(leadsTable.conversationId, mConvIds));
+        if (instOrs.length > 0) whereConds.push(orOp(...instOrs)!);
       }
       if (input?.search && input.search.trim().length >= 2) {
         const q = input.search.trim();
@@ -280,11 +395,13 @@ export const leadRouter = router({
         }
         whereConds.push(orOp(...ors)!);
       }
-      const safeLimit = Math.min(Math.max(input?.limit ?? 300, 1), 500);
+      const safeLimit = Math.min(Math.max(input?.limit ?? 500, 1), 1000);
+      const safeOffset = Math.max(input?.offset ?? 0, 0);
       let allLeads = await db.select().from(leadsTable)
         .where(andOp(...whereConds))
         .orderBy(desc(leadsTable.updatedAt))
-        .limit(safeLimit);
+        .limit(safeLimit)
+        .offset(safeOffset);
       if (allLeads.length === 0) return [];
 
       // Batch fetch conversations, summaries, vehicles, team members
@@ -359,28 +476,53 @@ export const leadRouter = router({
         }
       } catch (e) { console.error("[Leads] última mensagem por conversa:", e); }
 
-      // JÁ É CLIENTE? Quantas compras a pessoa já fez (oportunidades ganhas).
-      // Serve para o vendedor ver de cara que aquele contato já comprou antes.
+      // Histórico de ciclos/oportunidades (ganhas, perdidas e abertas) + contatos vinculados + catálogo de nomes salvos
       const comprasPorLead = new Map<number, number>();
+      const lostPorLead = new Map<number, number>();
+      const oppsPorLead = new Map<number, any[]>();
+      const contactByLeadId = new Map<number, { id: number; kind: string; tags: string[] }>();
+      const catalog = await loadInstanceCatalog(db);
+
       try {
         const { leadOpportunities } = await import("../../drizzle/schema");
-        const won = await db.select({ leadId: leadOpportunities.leadId })
-          .from(leadOpportunities)
-          .where(andOp(inArray(leadOpportunities.leadId, allLeads.map(l => l.id)), eq(leadOpportunities.status, "won")));
-        for (const w of won) comprasPorLead.set(w.leadId, (comprasPorLead.get(w.leadId) || 0) + 1);
-      } catch { /* opcional */ }
-
-      // Mapa accountId (Zernio) e phoneNumberId (Oficial Meta) → nome cadastrado legível
-      let zernioNameByAccount = new Map<string, string>();
-      let officialNameByPnid = new Map<string, string>();
-      try {
-        const { zernioInstances, whatsappNumbers } = await import("../../drizzle/schema");
-        const [zi, wn] = await Promise.all([
-          db.select().from(zernioInstances).catch(() => [] as any[]),
-          db.select().from(whatsappNumbers).catch(() => [] as any[]),
+        const [allOpps, linkedContacts] = await Promise.all([
+          db.select().from(leadOpportunities)
+            .where(inArray(leadOpportunities.leadId, allLeads.map(l => l.id)))
+            .orderBy(desc(leadOpportunities.openedAt)),
+          db.select({
+            id: contactsTable.id,
+            leadId: contactsTable.leadId,
+            kind: contactsTable.kind,
+            tags: contactsTable.tags,
+          }).from(contactsTable)
+            .where(andOp(eq(contactsTable.isActive, true), inArray(contactsTable.leadId, allLeads.map(l => l.id))))
+            .catch(() => [] as any[]),
         ]);
-        zernioNameByAccount = new Map(zi.map((z: any) => [z.accountId, z.displayName || z.phone || z.accountId]));
-        officialNameByPnid = new Map(wn.map((n: any) => [String(n.phoneNumberId), n.displayName || n.phoneDisplay || String(n.phoneNumberId)]));
+        for (const o of allOpps) {
+          if (o.status === "won") comprasPorLead.set(o.leadId, (comprasPorLead.get(o.leadId) || 0) + 1);
+          if (o.status === "lost") lostPorLead.set(o.leadId, (lostPorLead.get(o.leadId) || 0) + 1);
+          const list = oppsPorLead.get(o.leadId) || [];
+          list.push({
+            id: o.id,
+            status: o.status,
+            funnelStatus: o.funnelStatus,
+            vehicleInterest: o.vehicleInterest,
+            outcome: o.outcome,
+            isReactivation: o.isReactivation,
+            openedAt: o.openedAt ? o.openedAt.toISOString() : null,
+            closedAt: o.closedAt ? o.closedAt.toISOString() : null,
+          });
+          oppsPorLead.set(o.leadId, list);
+        }
+        for (const ct of linkedContacts) {
+          if (ct.leadId != null) {
+            contactByLeadId.set(ct.leadId, {
+              id: ct.id,
+              kind: ct.kind,
+              tags: Array.isArray(ct.tags) ? ct.tags : [],
+            });
+          }
+        }
       } catch { /* opcional */ }
 
       const leadIds = allLeads.map(l => l.id);
@@ -484,6 +626,9 @@ export const leadRouter = router({
         if (L.quality === "baixa") pts -= 20;
         const qualityScore = Math.max(0, Math.min(100, pts));
 
+        const resolvedConv = conv ? resolveConversationInstance(catalog, conv.channel, conv.instanceName) : null;
+        const linkedCt = contactByLeadId.get(lead.id) || null;
+
         return {
           ...lead,
           unanswered: waitingSince != null,
@@ -492,6 +637,10 @@ export const leadRouter = router({
           qualityScore,                                   // pontuação 0–100 do lead
           // Já comprou antes? (oportunidades ganhas, ou está fechado agora)
           purchases: (comprasPorLead.get(lead.id) || 0) + (lead.funnelStatus === "fechado" ? 1 : 0),
+          lostCycles: lostPorLead.get(lead.id) || 0,
+          opportunities: oppsPorLead.get(lead.id) || [],
+          contactId: linkedCt?.id ?? null,
+          contactTags: linkedCt?.tags ?? [],
           isCustomer: (comprasPorLead.get(lead.id) || 0) > 0 || lead.funnelStatus === "fechado",
           conversation: conv ? {
             id: conv.id,
@@ -499,14 +648,8 @@ export const leadRouter = router({
             contactPhoto: conv.contactPhoto,
             channel: conv.channel,
             instanceName: conv.instanceName,
-            // Rótulo amigável da instância (Oficial Meta e Zernio: ID → nome cadastrado)
-            instanceLabel: conv.channel === "zernio"
-              ? (zernioNameByAccount.get(conv.instanceName || "") || "Recepção")
-              : conv.channel === "whatsapp" && conv.instanceName
-                ? (officialNameByPnid.get(String(conv.instanceName)) || conv.instanceName)
-                : conv.channel === "instagram"
-                  ? "Instagram"
-                  : (conv.instanceName || null),
+            instanceKey: resolvedConv?.key || null,
+            instanceLabel: resolvedConv?.label || "WhatsApp Matriz",
             source: conversationSourceValue(conv as any),
             status: conv.status,
             aiActive: conv.aiActive,

@@ -19,7 +19,9 @@ import {
   ChevronUp, MapPin, Calendar, ClipboardList, Search, X, Sparkles,
   Thermometer, LifeBuoy, ShieldAlert, Store, Clock, Filter,
   Brain, Loader2, TrendingUp, AlertCircle, CheckCircle2, ArrowRight, Check,
+  Send, History, Flame, Trophy, XCircle,
 } from "lucide-react";
+import { Checkbox } from "@/components/ui/checkbox";
 
 // ─── Helpers ──────────────────────────────────────────────────────
 function formatPhone(phone: string): string {
@@ -198,18 +200,30 @@ export default function Leads() {
     else { setSortField(f); setSortDir("desc"); }
   };
 
-  // Opções de filtro: instâncias (todas as fontes) e atendentes
-  const { data: evoInstances } = trpc.evolution.listInstances.useQuery();
-  const { data: zernioInst } = trpc.zernio.listInstances.useQuery();
-  const { data: officialInst } = trpc.whatsappNumber.listInstances.useQuery();
+  // Opções de filtro: instâncias com nomes salvos (Oficial, Evolution, Zernio, Matriz) e atendentes
+  const { data: allInstances } = trpc.contact.instances.useQuery();
   const { data: teamList } = trpc.team.list.useQuery();
+  const { data: funnelCounts, refetch: refetchCounts } = trpc.lead.funnelCounts.useQuery(undefined, { refetchInterval: 60000 });
+  const { data: campaignsList } = trpc.campaign.list.useQuery(undefined, { enabled: isAdmin });
+
   const instanceOptions = useMemo(() => {
-    const opts: { value: string; label: string }[] = [{ value: "matriz", label: "Matriz (oficial)" }];
-    (evoInstances || []).forEach((i: any) => opts.push({ value: i.instanceName, label: i.displayName || i.instanceName }));
-    (zernioInst || []).forEach((i: any) => opts.push({ value: i.instanceName, label: `Zernio: ${i.displayName || i.phone}` }));
-    (officialInst || []).forEach((i: any) => opts.push({ value: i.instanceName, label: `Oficial: ${i.displayName || i.phone}` }));
+    const opts = (allInstances || []).map((i: any) => ({
+      value: i.key as string,
+      label: `${i.label} (${i.channelType})`,
+    }));
+    if (!opts.some((o) => o.value === "instagram")) {
+      opts.push({ value: "instagram", label: "Instagram" });
+    }
     return opts;
-  }, [evoInstances, zernioInst, officialInst]);
+  }, [allInstances]);
+
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+  const [historyLimit, setHistoryLimit] = useState(500);
+  const [selectedLeadIds, setSelectedLeadIds] = useState<Set<number>>(new Set());
+  const [showSendToCampaign, setShowSendToCampaign] = useState(false);
+  const [targetCampaignId, setTargetCampaignId] = useState("");
+
   const [searchQuery, setSearchQuery] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [page, setPage] = useState(0);
@@ -226,6 +240,17 @@ export default function Leads() {
     return () => clearTimeout(t);
   }, [searchQuery]);
 
+  // Converte preset rápido de data em dateFrom/dateTo para o SQL
+  const effectiveDateFrom = useMemo(() => {
+    if (dateFrom) return dateFrom;
+    if (dateFilter === "all") return undefined;
+    const days = dateFilter === "today" ? 0 : parseInt(dateFilter) - 1;
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Sao_Paulo",
+      year: "numeric", month: "2-digit", day: "2-digit",
+    }).format(new Date(Date.now() - days * 86400000));
+  }, [dateFrom, dateFilter]);
+
   const [answeredFilter, setAnsweredFilter] = useState("all"); // all | unanswered | answered
   const [pendingOpenLead, setPendingOpenLead] = useState<{ id?: number; phone?: string } | null>(() => {
     // Vindo do inbox: /leads?lead=123 ou /leads?phone=5551...
@@ -234,10 +259,54 @@ export default function Leads() {
     return id ? { id: parseInt(id) } : phone ? { phone } : null;
   });
   const [scope, setScope] = useState<"leads" | "notlead">("leads");
-  const { data: leadsRaw, refetch } = trpc.lead.listWithDetails.useQuery(
-    { status: statusFilter, discarded: scope === "notlead", search: debouncedSearch.length >= 2 ? debouncedSearch : undefined, limit: 300 },
+  const { data: leadsRaw, isFetching: isFetchingLeads, refetch: refetchLeads } = trpc.lead.listWithDetails.useQuery(
+    {
+      status: statusFilter,
+      funnelStatus: funnelFilter !== "all" ? funnelFilter : undefined,
+      temperature: tempFilter !== "all" ? tempFilter : undefined,
+      creditFilter: creditFilter !== "all" ? creditFilter : undefined,
+      dateFrom: effectiveDateFrom,
+      dateTo: dateTo || undefined,
+      instance: instanceFilter !== "all" ? instanceFilter : undefined,
+      discarded: scope === "notlead",
+      search: debouncedSearch.length >= 2 ? debouncedSearch : undefined,
+      limit: historyLimit,
+    },
     { refetchInterval: 30000, placeholderData: keepPreviousData }
   );
+  const refetch = () => { refetchLeads(); refetchCounts(); };
+
+  const prepareContactsMutation = trpc.lead.prepareContactsForCampaign.useMutation();
+  const addContactsToCampaignMutation = trpc.campaign.addContacts.useMutation({
+    onSuccess: () => {
+      toast.success("Leads vinculados à agenda e adicionados à campanha!");
+      setShowSendToCampaign(false);
+      setSelectedLeadIds(new Set());
+      setTargetCampaignId("");
+    },
+    onError: (e: any) => toast.error("Erro ao adicionar à campanha: " + e.message),
+  });
+
+  const handleConfirmSendToCampaign = async () => {
+    if (!targetCampaignId) return toast.error("Selecione uma campanha");
+    const ids = selectedLeadIds.size > 0
+      ? Array.from(selectedLeadIds)
+      : leads.map((l) => l.id).slice(0, 1000);
+    if (ids.length === 0) return toast.error("Nenhum lead selecionado");
+    try {
+      const res = await prepareContactsMutation.mutateAsync({ leadIds: ids });
+      if (res.contactIds.length === 0) {
+        toast.error("Não foi possível vincular contatos válidos para estes leads.");
+        return;
+      }
+      addContactsToCampaignMutation.mutate({
+        campaignId: Number(targetCampaignId),
+        contactIds: res.contactIds,
+      });
+    } catch (e: any) {
+      toast.error(e?.message || "Erro ao preparar contatos");
+    }
+  };
 
   const setIsLead = trpc.lead.setIsLead.useMutation({
     onSuccess: () => { toast.success("Voltou a ser lead"); refetch(); },
@@ -296,35 +365,18 @@ export default function Leads() {
       });
     }
 
-    // Instância (fonte da conversa)
+    // Instância (já filtrada no SQL via instanceKey, mantém compatibilidade com chave local)
     if (instanceFilter !== "all") {
-      filtered = filtered.filter((l) => ((l.conversation as any)?.source || "matriz") === instanceFilter);
+      filtered = filtered.filter((l) => {
+        const key = (l.conversation as any)?.instanceKey || (l.conversation as any)?.source || "matriz";
+        return key === instanceFilter || (l.conversation as any)?.source === instanceFilter;
+      });
     }
 
     // Atendente/vendedor (dono do lead)
     if (attendantFilter !== "all") {
       const aid = attendantFilter === "none" ? null : parseInt(attendantFilter);
       filtered = filtered.filter((l) => ((l as any).ownerId ?? null) === aid);
-    }
-
-    // Crédito
-    if (creditFilter !== "all") {
-      filtered = filtered.filter((l) => {
-        const c = (l as any).creditApproved;
-        if (creditFilter === "sim") return c === "sim";
-        if (creditFilter === "nao") return c === "nao";
-        return !c; // "naoavaliado"
-      });
-    }
-
-    // Data de entrada
-    if (dateFilter !== "all") {
-      const days = dateFilter === "today" ? 1 : parseInt(dateFilter);
-      const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
-      filtered = filtered.filter((l) => {
-        const t = (l as any).createdAt ? new Date((l as any).createdAt).getTime() : 0;
-        return t >= cutoff;
-      });
     }
 
     // Filtros por coluna (Excel)
@@ -556,18 +608,45 @@ export default function Leads() {
     });
   }
 
-  // Abas por ETAPA DO FUNIL (novo, interesse, pagamento, negociando, fechado, perdido…)
+  // Abas por ETAPA DO FUNIL com contadores REAIS do banco (sem teto de 300!)
+  const realTotalLeads = funnelCounts?.total ?? (leadsRaw?.length || 0);
+  const realLostCount = funnelCounts?.byFunnel?.perdido ?? 0;
+  const realWonCount = funnelCounts?.byFunnel?.fechado ?? 0;
+  const unansweredLoadedCount = useMemo(
+    () => ((leadsRaw as any[]) || []).filter((l) => l.unanswered).length,
+    [leadsRaw]
+  );
+
   const statusTabs = [
-    { value: "all", label: "Todos", count: leadsRaw?.length || 0 },
+    { value: "all", label: "Todos", count: realTotalLeads },
     ...Object.entries(FUNNEL_CONFIG).map(([value, cfg]: [string, any]) => ({
       value,
       label: `${cfg.icon} ${cfg.label}`,
-      count: (leadsRaw as unknown as LeadWithDetails[] | undefined)?.filter((l) => (l.funnelStatus || "novo") === value).length || 0,
+      count: funnelCounts?.byFunnel?.[value] ?? ((leadsRaw as unknown as LeadWithDetails[] | undefined)?.filter((l) => (l.funnelStatus || "novo") === value).length || 0),
     })),
   ];
 
-  const hasActiveFilters = funnelFilter !== "all" || tempFilter !== "all" || originFilter !== "all" || instanceFilter !== "all" || attendantFilter !== "all" || dateFilter !== "all" || creditFilter !== "all";
+  const hasActiveFilters = funnelFilter !== "all" || tempFilter !== "all" || originFilter !== "all" || instanceFilter !== "all" || attendantFilter !== "all" || dateFilter !== "all" || !!dateFrom || !!dateTo || creditFilter !== "all";
   const originOptions = Array.from(new Set(((leadsRaw as unknown as LeadWithDetails[] | undefined) || []).map((l) => (l as any).ctwaId ? "Meta Ads" : (l as any).metaLeadId ? "Lead Ads" : ((l as any).utmSource || null)).filter(Boolean))) as string[];
+
+  const toggleSelectLead = (id: number) => {
+    setSelectedLeadIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+  const toggleSelectAllPage = () => {
+    const pageIds = pagedLeads.map((l) => l.id);
+    const allSelected = pageIds.length > 0 && pageIds.every((id) => selectedLeadIds.has(id));
+    setSelectedLeadIds((prev) => {
+      const next = new Set(prev);
+      if (allSelected) pageIds.forEach((id) => next.delete(id));
+      else pageIds.forEach((id) => next.add(id));
+      return next;
+    });
+  };
 
   if (view === "kanban") {
     return (
@@ -596,63 +675,137 @@ export default function Leads() {
 
   return (
     <div className="p-4 md:p-6 space-y-4 max-w-7xl mx-auto overflow-y-auto h-full pb-16">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold text-foreground flex items-center gap-2">
-            <Users className="h-6 w-6 text-yellow-400" />
-            Leads
-          </h1>
-          <p className="text-sm text-muted-foreground mt-0.5">
-            {leads.length} {scope === "notlead" ? "descartado" : "lead"}{leads.length !== 1 ? "s" : ""} encontrado{leads.length !== 1 ? "s" : ""}
-            {hasActiveFilters && <span className="text-primary ml-1">(filtrado)</span>}
-          </p>
+      {/* Header limpo */}
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <div>
+            <h1 className="text-xl font-bold text-foreground flex items-center gap-2">
+              <Users className="h-5 w-5 text-primary" />
+              Leads & Funil
+            </h1>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              {leads.length} exibido{leads.length !== 1 ? "s" : ""}
+              {scope === "leads" && realTotalLeads > leads.length && !hasActiveFilters && !searchQuery
+                ? ` de ${realTotalLeads} no histórico total`
+                : ""}
+              {hasActiveFilters && <span className="text-primary font-medium ml-1">(filtrado)</span>}
+              {isFetchingLeads && <span className="ml-1.5 inline-flex items-center gap-1 text-muted-foreground"><Loader2 className="h-3 w-3 animate-spin" /></span>}
+            </p>
+          </div>
           {/* Aba Leads / Não é lead */}
-          <div className="flex rounded-lg overflow-hidden border border-border w-fit mt-2">
+          <div className="flex rounded-lg overflow-hidden border border-border bg-card">
             <button onClick={() => setScope("leads")}
-              className={`px-3 py-1 text-xs ${scope === "leads" ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground hover:bg-muted/70"}`}>
-              Leads
+              className={`px-3 py-1 text-xs font-medium transition-colors ${scope === "leads" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"}`}>
+              Leads ({realTotalLeads})
             </button>
             <button onClick={() => setScope("notlead")}
-              className={`px-3 py-1 text-xs ${scope === "notlead" ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground hover:bg-muted/70"}`}>
-              Não é lead
+              className={`px-3 py-1 text-xs font-medium transition-colors ${scope === "notlead" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"}`}>
+              Não é lead ({funnelCounts?.discardedTotal ?? 0})
             </button>
           </div>
         </div>
-        <div className="flex items-center gap-2">
-          <div className="relative w-full sm:w-64">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative flex-1 sm:flex-none sm:w-72">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
             <Input
-              placeholder="Buscar nome, tel, CPF, carro, troca, cidade..."
+              placeholder="Buscar nome, tel, CPF, carro, troca..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="pl-9 h-9"
+              className="pl-8 h-8 text-xs"
             />
             {searchQuery && (
-              <button onClick={() => setSearchQuery("")} className="absolute right-3 top-1/2 -translate-y-1/2">
-                <X className="h-4 w-4 text-muted-foreground hover:text-foreground" />
+              <button onClick={() => setSearchQuery("")} className="absolute right-2.5 top-1/2 -translate-y-1/2">
+                <X className="h-3.5 w-3.5 text-muted-foreground hover:text-foreground" />
               </button>
             )}
           </div>
           <Button
             variant={hasActiveFilters ? "default" : "outline"}
             size="sm"
-            className="h-9 gap-1.5"
+            className="h-8 text-xs gap-1.5"
             onClick={() => setShowFilters(!showFilters)}
           >
             <Filter className="h-3.5 w-3.5" />
             Filtros
-            {hasActiveFilters && <span className="text-[10px] bg-white/20 rounded-full px-1.5">!</span>}
+            {hasActiveFilters && <span className="text-[10px] bg-white/20 rounded-full px-1.5">•</span>}
           </Button>
+          {isAdmin && scope === "leads" && leads.length > 0 && (
+            <Button
+              size="sm"
+              variant={selectedLeadIds.size > 0 ? "default" : "outline"}
+              className="h-8 text-xs gap-1.5"
+              onClick={() => setShowSendToCampaign(true)}
+              title="Vincular contatos e enviar para disparo de campanha"
+            >
+              <Send className="h-3.5 w-3.5" />
+              {selectedLeadIds.size > 0
+                ? `Enviar p/ Campanha (${selectedLeadIds.size})`
+                : `Disparar p/ lista (${leads.length})`}
+            </Button>
+          )}
         </div>
       </div>
+
+      {/* KPI Strip — contadores REAIS do banco */}
+      {scope === "leads" && (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+          <button
+            type="button"
+            onClick={() => { setFunnelFilter("all"); setAnsweredFilter("all"); }}
+            className={`text-left rounded-xl border p-3 transition-colors bg-card hover:bg-accent/30 ${funnelFilter === "all" && answeredFilter === "all" ? "border-primary/50 ring-1 ring-primary/20" : "border-border"}`}
+          >
+            <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+              <span>Total no Histórico</span><Users className="h-3.5 w-3.5 text-primary" />
+            </div>
+            <div className="text-xl font-bold mt-0.5">{realTotalLeads}</div>
+            <div className="text-[11px] text-muted-foreground">todos os leads cadastrados</div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => { setFunnelFilter("all"); setAnsweredFilter(answeredFilter === "unanswered" ? "all" : "unanswered"); }}
+            className={`text-left rounded-xl border p-3 transition-colors bg-card hover:bg-red-500/[0.04] ${answeredFilter === "unanswered" ? "border-red-500/60 bg-red-500/[0.04]" : "border-border"}`}
+          >
+            <div className="flex items-center justify-between text-[11px] text-red-600">
+              <span>Sem Resposta</span><AlertCircle className="h-3.5 w-3.5" />
+            </div>
+            <div className="text-xl font-bold mt-0.5 text-red-600">{unansweredLoadedCount}</div>
+            <div className="text-[11px] text-muted-foreground">aguardando retorno agora</div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => { setFunnelFilter("fechado"); setAnsweredFilter("all"); }}
+            className={`text-left rounded-xl border p-3 transition-colors bg-card hover:bg-emerald-500/[0.04] ${funnelFilter === "fechado" ? "border-emerald-500/60 bg-emerald-500/[0.04]" : "border-border"}`}
+          >
+            <div className="flex items-center justify-between text-[11px] text-emerald-600">
+              <span>Fechados (Clientes)</span><Trophy className="h-3.5 w-3.5" />
+            </div>
+            <div className="text-xl font-bold mt-0.5 text-emerald-600">{realWonCount}</div>
+            <div className="text-[11px] text-muted-foreground">vendas concluídas no histórico</div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => { setFunnelFilter("perdido"); setAnsweredFilter("all"); }}
+            className={`text-left rounded-xl border p-3 transition-colors bg-card hover:bg-amber-500/[0.04] ${funnelFilter === "perdido" ? "border-amber-500/60 bg-amber-500/[0.04]" : "border-border"}`}
+          >
+            <div className="flex items-center justify-between text-[11px] text-amber-600">
+              <span>Perdidos (Repescagem)</span><History className="h-3.5 w-3.5" />
+            </div>
+            <div className="text-xl font-bold mt-0.5 text-amber-600">{realLostCount}</div>
+            <div className="text-[11px] text-muted-foreground">clique para ver todo histórico</div>
+          </button>
+        </div>
+      )}
 
       {/* Advanced Filters */}
       {showFilters && (
         <Card className="bg-card border-border">
           <CardContent className="p-3">
             <div className="flex flex-wrap gap-3 items-end">
-              <div className="min-w-[180px]">
+              <div className="min-w-[165px]">
                 <label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider mb-1 block">Etapa do Funil</label>
                 <Select value={funnelFilter} onValueChange={setFunnelFilter}>
                   <SelectTrigger className="h-8 text-xs">
@@ -666,7 +819,7 @@ export default function Leads() {
                   </SelectContent>
                 </Select>
               </div>
-              <div className="min-w-[160px]">
+              <div className="min-w-[145px]">
                 <label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider mb-1 block">Temperatura</label>
                 <Select value={tempFilter} onValueChange={setTempFilter}>
                   <SelectTrigger className="h-8 text-xs">
@@ -680,7 +833,7 @@ export default function Leads() {
                   </SelectContent>
                 </Select>
               </div>
-              <div className="min-w-[160px]">
+              <div className="min-w-[145px]">
                 <label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider mb-1 block">Origem</label>
                 <Select value={originFilter} onValueChange={setOriginFilter}>
                   <SelectTrigger className="h-8 text-xs"><SelectValue placeholder="Todas" /></SelectTrigger>
@@ -702,7 +855,7 @@ export default function Leads() {
                   </SelectContent>
                 </Select>
               </div>
-              <div className="min-w-[160px]">
+              <div className="min-w-[150px]">
                 <label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider mb-1 block">Atendente</label>
                 <Select value={attendantFilter} onValueChange={setAttendantFilter}>
                   <SelectTrigger className="h-8 text-xs"><SelectValue placeholder="Todos" /></SelectTrigger>
@@ -713,7 +866,7 @@ export default function Leads() {
                   </SelectContent>
                 </Select>
               </div>
-              <div className="min-w-[150px]">
+              <div className="min-w-[145px]">
                 <label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider mb-1 block">Crédito</label>
                 <Select value={creditFilter} onValueChange={setCreditFilter}>
                   <SelectTrigger className="h-8 text-xs"><SelectValue placeholder="Todos" /></SelectTrigger>
@@ -725,24 +878,30 @@ export default function Leads() {
                   </SelectContent>
                 </Select>
               </div>
-              <div className="min-w-[130px]">
-                <label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider mb-1 block">Entrada</label>
-                <Select value={dateFilter} onValueChange={setDateFilter}>
-                  <SelectTrigger className="h-8 text-xs"><SelectValue placeholder="Todas" /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all">Qualquer data</SelectItem>
-                    <SelectItem value="today">Hoje</SelectItem>
-                    <SelectItem value="7">Últimos 7 dias</SelectItem>
-                    <SelectItem value="30">Últimos 30 dias</SelectItem>
-                  </SelectContent>
-                </Select>
+              <div>
+                <label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider mb-1 block">Entrada De</label>
+                <Input
+                  type="date"
+                  value={dateFrom}
+                  onChange={(e) => { setDateFrom(e.target.value); setDateFilter("all"); }}
+                  className="h-8 w-36 text-xs"
+                />
+              </div>
+              <div>
+                <label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider mb-1 block">Até</label>
+                <Input
+                  type="date"
+                  value={dateTo}
+                  onChange={(e) => { setDateTo(e.target.value); setDateFilter("all"); }}
+                  className="h-8 w-36 text-xs"
+                />
               </div>
               {hasActiveFilters && (
                 <Button
                   variant="ghost"
                   size="sm"
                   className="h-8 text-xs text-muted-foreground"
-                  onClick={() => { setFunnelFilter("all"); setTempFilter("all"); setInstanceFilter("all"); setAttendantFilter("all"); setDateFilter("all"); setCreditFilter("all"); }}
+                  onClick={() => { setFunnelFilter("all"); setTempFilter("all"); setOriginFilter("all"); setInstanceFilter("all"); setAttendantFilter("all"); setDateFilter("all"); setDateFrom(""); setDateTo(""); setCreditFilter("all"); }}
                 >
                   <X className="h-3 w-3 mr-1" />
                   Limpar filtros
@@ -753,20 +912,20 @@ export default function Leads() {
         </Card>
       )}
 
-      {/* Abas por etapa do FUNIL */}
-      <div className="flex gap-1 flex-wrap">
+      {/* Abas por etapa do FUNIL (contadores reais do banco) */}
+      <div className="flex gap-1.5 flex-wrap">
         {statusTabs.map((tab) => (
           <button
             key={tab.value}
-            onClick={() => setFunnelFilter(tab.value)}
-            className={`px-3 py-1.5 text-xs rounded-md font-medium transition-colors flex items-center gap-1.5 ${
+            onClick={() => { setFunnelFilter(tab.value); setPage(0); }}
+            className={`px-3 py-1.5 text-xs rounded-full font-medium transition-colors flex items-center gap-1.5 border ${
               funnelFilter === tab.value
-                ? "bg-primary text-primary-foreground"
-                : "text-muted-foreground hover:text-foreground hover:bg-accent"
+                ? "bg-primary text-primary-foreground border-primary shadow-xs"
+                : "bg-card text-muted-foreground border-border hover:text-foreground hover:bg-accent/50"
             }`}
           >
-            {tab.label}
-            <span className={`text-[10px] ${funnelFilter === tab.value ? "opacity-80" : "opacity-50"}`}>
+            <span>{tab.label}</span>
+            <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${funnelFilter === tab.value ? "bg-white/20 text-white" : "bg-muted text-muted-foreground"}`}>
               {tab.count}
             </span>
           </button>
@@ -794,10 +953,17 @@ export default function Leads() {
           </Button>
         </div>
       ) : (
-        <div className="border border-border rounded-lg overflow-x-auto bg-card">
-          <div className="min-w-[1000px]">
-            {/* Cabeçalho com filtro por coluna (estilo Excel) */}
-            <div className="grid items-center gap-2 px-2 py-1.5 border-b border-border bg-muted/40 sticky top-0 z-10 text-[10px]" style={{ gridTemplateColumns: LEAD_GRID }}>
+        <div className="border border-border rounded-xl overflow-x-auto bg-card shadow-xs">
+          <div className="min-w-[1060px]">
+            {/* Cabeçalho com seleção + filtro por coluna */}
+            <div className="grid items-center gap-2 px-3 py-2 border-b border-border bg-muted/40 sticky top-0 z-10 text-[10px]" style={{ gridTemplateColumns: LEAD_GRID }}>
+              <div className="flex items-center justify-center">
+                <Checkbox
+                  checked={pagedLeads.length > 0 && pagedLeads.every((l) => selectedLeadIds.has(l.id))}
+                  onCheckedChange={toggleSelectAllPage}
+                  aria-label="Selecionar página"
+                />
+              </div>
               <button onClick={() => toggleSort("entrada")} className="text-muted-foreground font-semibold uppercase text-left hover:text-foreground flex items-center gap-0.5">
                 Entrada {sortField === "entrada" ? (sortDir === "asc" ? "↑" : "↓") : "⇅"}
               </button>
@@ -836,50 +1002,63 @@ export default function Leads() {
             const displayPhone = formatPhone(lead.phone);
             const funnel = FUNNEL_CONFIG[lead.funnelStatus || "novo"];
             const temp = TEMP_CONFIG[lead.temperature || "frio"];
-            const instLabel = (lead.conversation as any)?.instanceLabel || (lead.conversation as any)?.instanceName || (lead.conversation?.channel === "zernio" ? "Recepção" : "Matriz");
+            const instLabel = (lead.conversation as any)?.instanceLabel || (lead.conversation as any)?.instanceName || (lead.conversation?.channel === "zernio" ? "Recepção" : "WhatsApp Matriz");
             const origin = lead.ctwaId ? "Meta Ads" : lead.metaLeadId ? "Lead Ads" : (lead.utmSource || null);
+            const opps: any[] = (lead as any).opportunities || [];
 
             return (
-              <div key={lead.id} id={`lead-${lead.id}`} className={`border-b border-border ${isExpanded ? "bg-accent/30" : (lead as any).unanswered ? "bg-red-500/[0.07] border-l-2 border-l-red-500 hover:bg-red-500/[0.12]" : "hover:bg-accent/20"}`}>
-                {/* Linha (grid) */}
+              <div key={lead.id} id={`lead-${lead.id}`} className={`border-b border-border/60 transition-colors ${isExpanded ? "bg-accent/25" : (lead as any).unanswered ? "bg-red-500/[0.04] border-l-2 border-l-red-500 hover:bg-red-500/[0.08]" : "hover:bg-accent/20"}`}>
+                {/* Linha (grid mais respirável) */}
                 <div
-                  className="grid items-center gap-2 px-2 py-1.5 cursor-pointer select-none text-xs"
+                  className="grid items-center gap-2 px-3 py-2.5 cursor-pointer select-none text-xs"
                   style={{ gridTemplateColumns: LEAD_GRID }}
                   onClick={() => setExpandedLeadId(isExpanded ? null : lead.id)}
                 >
-                  <span className="text-[10px] text-muted-foreground">
+                  <div className="flex items-center justify-center" onClick={(e) => e.stopPropagation()}>
+                    <Checkbox
+                      checked={selectedLeadIds.has(lead.id)}
+                      onCheckedChange={() => toggleSelectLead(lead.id)}
+                    />
+                  </div>
+                  <span className="text-[11px] text-muted-foreground tabular-nums">
                     {(lead as any).createdAt ? new Date((lead as any).createdAt).toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit", year: "2-digit" }) : "—"}
                   </span>
-                  <span className="font-semibold truncate flex items-center gap-1" title={displayName}>
-                    <button
-                      onClick={(e) => { e.stopPropagation(); navigator.clipboard?.writeText(String(lead.id)); toast.success(`Lead #${lead.id} copiado`); }}
-                      title="ID do lead (aparece no log do CAPI). Clique para copiar."
-                      className="font-mono text-[9px] text-muted-foreground bg-muted px-1 rounded shrink-0 hover:bg-accent"
-                    >#{lead.id}</button>
-                    {(lead as any).creditApproved === "sim" && <span title={`Crédito aprovado${(lead as any).creditBank ? ` · ${(lead as any).creditBank}` : ""}`}>💳</span>}
-                    {(lead as any).creditApproved === "nao" && <span title="Sem crédito" className="grayscale opacity-60">💳</span>}
-                    {lead.hasTrade && <span title={`Troca: ${lead.tradeVehicle || "veículo não informado"}`}>🔄</span>}
-                    {(lead as any).isCustomer && (
-                      <span className="text-[9px] font-bold px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-700 whitespace-nowrap"
-                        title={`Já é cliente — ${(lead as any).purchases || 1} compra(s)`}>
-                        ⭐ CLIENTE
-                      </span>
-                    )}
-                    {(lead as any).visitedStore && <span title="Visitou a loja">🏪</span>}
-                    {(lead as any).quality === "alta" && <span title="Qualidade alta (definida pelo vendedor)">🟢</span>}
-                    {(lead as any).quality === "baixa" && <span title="Qualidade baixa (definida pelo vendedor)">🟡</span>}
-                    <span className="truncate">{displayName}</span>
-                    {origin && <span className="text-[9px] px-1 rounded bg-violet-500/15 text-violet-600 whitespace-nowrap shrink-0" title={`Origem: ${origin}`}>{origin}</span>}
+                  <div className="min-w-0">
+                    <div className="font-semibold truncate flex items-center gap-1.5" title={displayName}>
+                      <span className="truncate text-foreground">{displayName}</span>
+                      {(lead as any).isCustomer && (
+                        <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 whitespace-nowrap shrink-0"
+                          title={`Já é cliente — ${(lead as any).purchases || 1} compra(s)`}>
+                          ⭐ Cliente
+                        </span>
+                      )}
+                      {origin && <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-violet-500/10 text-violet-700 dark:text-violet-300 whitespace-nowrap shrink-0" title={`Origem: ${origin}`}>{origin}</span>}
+                    </div>
+                    <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground mt-0.5">
+                      <button
+                        onClick={(e) => { e.stopPropagation(); navigator.clipboard?.writeText(String(lead.id)); toast.success(`Lead #${lead.id} copiado`); }}
+                        title="Copiar ID do lead"
+                        className="font-mono hover:text-foreground"
+                      >#{lead.id}</button>
+                      {(lead as any).creditApproved === "sim" && <span className="text-emerald-600" title="Crédito aprovado">· 💳 Crédito</span>}
+                      {(lead as any).visitedStore && <span className="text-blue-600" title="Visitou a loja">· 🏪 Visita</span>}
+                      {lead.hasTrade && <span title={`Troca: ${lead.tradeVehicle || ""}`}>· 🔄 Troca</span>}
+                      {(lead as any).lostCycles > 0 && <span className="text-amber-600" title="Ciclos perdidos anteriores">· {(lead as any).lostCycles}x perdido</span>}
+                    </div>
+                  </div>
+                  <span className="text-[11px] text-muted-foreground font-mono truncate">{displayPhone}</span>
+                  <span className="truncate text-[11px] font-medium" title={lead.linkedVehicle ? `${lead.linkedVehicle.brand} ${lead.linkedVehicle.model}` : lead.vehicleInterest || ""}>
+                    {lead.linkedVehicle ? `🚗 ${lead.linkedVehicle.brand} ${lead.linkedVehicle.model}` : (lead.vehicleInterest && lead.vehicleInterest !== "não definido") ? <span className="text-muted-foreground font-normal">{lead.vehicleInterest}</span> : <span className="text-muted-foreground/40">—</span>}
                   </span>
-                  <span className="text-[11px] text-muted-foreground truncate">{displayPhone}</span>
-                  <span className="truncate text-[11px]" title={lead.linkedVehicle ? `${lead.linkedVehicle.brand} ${lead.linkedVehicle.model}` : lead.vehicleInterest || ""}>
-                    {lead.linkedVehicle ? `🚗 ${lead.linkedVehicle.brand} ${lead.linkedVehicle.model}` : (lead.vehicleInterest && lead.vehicleInterest !== "não definido") ? <span className="text-muted-foreground">🔎 {lead.vehicleInterest}</span> : <span className="text-muted-foreground/40">—</span>}
+                  <span className="text-[11px] text-muted-foreground truncate">{lead.assignedAgent?.name?.split(" ")[0] || "—"}</span>
+                  <span className="text-[10px] truncate" title={instLabel}>
+                    <span className="inline-block max-w-full truncate px-1.5 py-0.5 rounded bg-muted/70 text-foreground/80 border border-border/60">
+                      {instLabel}
+                    </span>
                   </span>
-                  <span className="text-[10px] text-muted-foreground truncate">{lead.assignedAgent?.name?.split(" ")[0] || "—"}</span>
-                  <span className="text-[10px] text-muted-foreground truncate" title={instLabel}>{instLabel}</span>
-                  <span className="text-[10px] text-muted-foreground text-center">{lead.conversation?.lastMessageAt ? timeAgo(lead.conversation.lastMessageAt) : "—"}</span>
-                  {/* Espera: se não respondido mostra há quanto tempo o cliente aguarda */}
-                  <span className="text-[10px] text-center">
+                  <span className="text-[11px] text-muted-foreground text-center tabular-nums">{lead.conversation?.lastMessageAt ? timeAgo(lead.conversation.lastMessageAt) : "—"}</span>
+                  {/* Espera */}
+                  <span className="text-[11px] text-center">
                     {(lead as any).unanswered && (lead as any).waitingSince ? (
                       <span className="font-semibold text-red-600" title="Cliente aguardando resposta">
                         ⏳ {dur(Date.now() - Number((lead as any).waitingSince))}
@@ -890,12 +1069,12 @@ export default function Leads() {
                       </span>
                     ) : <span className="text-muted-foreground/40">—</span>}
                   </span>
-                  <span>{funnel && <span className={`text-[9px] px-1 rounded ${funnel.bg} ${funnel.color} whitespace-nowrap`}>{funnel.label}</span>}</span>
-                  <span>{temp && <span className={`text-[9px] px-1 rounded ${temp.bg} ${temp.color} whitespace-nowrap`}>{temp.icon} {temp.label}</span>}</span>
+                  <span>{funnel && <span className={`text-[10px] px-2 py-0.5 rounded-full border font-medium ${funnel.bg} ${funnel.color} whitespace-nowrap`}>{funnel.label}</span>}</span>
+                  <span>{temp && <span className={`text-[10px] px-1.5 py-0.5 rounded-full border ${temp.bg} ${temp.color} whitespace-nowrap`}>{temp.icon} {temp.label}</span>}</span>
                   <div className="flex items-center gap-0.5 justify-end" onClick={(e) => e.stopPropagation()}>
                     {scope === "notlead" ? (
                       <button title="Voltar a ser lead" className="text-[10px] px-1.5 py-1 rounded bg-green-600/10 text-green-700 hover:bg-green-600/20 whitespace-nowrap"
-                        onClick={() => setIsLead.mutate({ leadId: lead.id })}>↩ Voltar a ser lead</button>
+                        onClick={() => setIsLead.mutate({ leadId: lead.id })}>↩ Voltar</button>
                     ) : (
                       <button title="Vincular estoque / editar" className="p-1 rounded hover:bg-accent" onClick={() => openEditDialog(lead)}>🚗</button>
                     )}
@@ -1032,6 +1211,33 @@ export default function Leads() {
                           </div>
                         )}
 
+                        {/* Histórico de Ciclos / Oportunidades (perdidos, ganhos e reativações) */}
+                        {opps.length > 0 && (
+                          <div className="p-2.5 rounded-lg bg-muted/30 border border-border text-xs space-y-1.5">
+                            <div className="flex items-center justify-between">
+                              <span className="text-[10px] text-muted-foreground uppercase tracking-wider font-semibold flex items-center gap-1">
+                                <History className="h-3 w-3" /> Histórico de Ciclos ({opps.length})
+                              </span>
+                            </div>
+                            <div className="space-y-1">
+                              {opps.slice(0, 5).map((o: any) => (
+                                <div key={o.id} className="flex items-center justify-between gap-2 text-[11px]">
+                                  <span className="truncate">
+                                    <span className={`font-semibold ${o.status === "won" ? "text-emerald-600" : o.status === "lost" ? "text-red-500" : "text-primary"}`}>
+                                      {o.status === "won" ? "✅ Ganho" : o.status === "lost" ? "❌ Perdido" : "🔄 Em aberto"}
+                                    </span>
+                                    {o.vehicleInterest ? ` · ${o.vehicleInterest}` : ""}
+                                    {o.outcome ? ` (${o.outcome})` : ""}
+                                  </span>
+                                  <span className="text-[10px] text-muted-foreground shrink-0 tabular-nums">
+                                    {o.openedAt ? new Date(o.openedAt).toLocaleDateString("pt-BR") : ""}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
                         {lead.notes && (
                           <div className="p-2.5 rounded-lg bg-muted/40 border border-border">
                             <div className="flex items-center gap-1.5 mb-1">
@@ -1054,11 +1260,23 @@ export default function Leads() {
             );
           })}
           </div>
-          {leads.length > pageSize && (
+          {(leads.length > pageSize || (leadsRaw?.length || 0) >= historyLimit) && (
             <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 border-t border-border bg-muted/20 text-xs">
-              <span className="text-muted-foreground">
-                Mostrando <b>{safePage * pageSize + 1}</b>–<b>{Math.min((safePage + 1) * pageSize, leads.length)}</b> de <b>{leads.length}</b>
-              </span>
+              <div className="flex items-center gap-2 text-muted-foreground">
+                <span>
+                  Mostrando <b>{safePage * pageSize + 1}</b>–<b>{Math.min((safePage + 1) * pageSize, leads.length)}</b> de <b>{leads.length}</b> carregados
+                </span>
+                {(leadsRaw?.length || 0) >= historyLimit && historyLimit < 1000 && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-6 px-2 text-[11px]"
+                    onClick={() => setHistoryLimit((h) => Math.min(1000, h + 500))}
+                  >
+                    Carregar mais histórico (+500)
+                  </Button>
+                )}
+              </div>
               <div className="flex items-center gap-2">
                 <select
                   value={pageSize}
@@ -1083,6 +1301,55 @@ export default function Leads() {
           )}
         </div>
       )}
+
+      {/* Dialog: Enviar leads selecionados/filtrados para Campanha de Disparo */}
+      <Dialog open={showSendToCampaign} onOpenChange={setShowSendToCampaign}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Send className="h-4 w-4 text-primary" /> Enviar Leads para Campanha
+            </DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3 py-1">
+            <p className="text-xs text-muted-foreground">
+              {selectedLeadIds.size > 0
+                ? `${selectedLeadIds.size} lead(s) marcado(s) serão vinculados à agenda de Contatos e adicionados à campanha escolhida.`
+                : `Os ${leads.length} lead(s) da lista filtrada atual serão vinculados à agenda de Contatos e adicionados à campanha escolhida.`}
+            </p>
+            <div>
+              <label className="text-xs font-medium text-muted-foreground block mb-1.5">Escolha a campanha</label>
+              <Select value={targetCampaignId} onValueChange={setTargetCampaignId}>
+                <SelectTrigger className="h-9 text-xs">
+                  <SelectValue placeholder="Selecione uma campanha..." />
+                </SelectTrigger>
+                <SelectContent>
+                  {(campaignsList?.campaigns || []).map((c: any) => (
+                    <SelectItem key={c.id} value={String(c.id)}>
+                      {c.name} ({c.status})
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="rounded-md bg-muted/40 border border-border p-2.5 text-[11px] text-muted-foreground">
+              Dica: em <b>Campanhas</b> você também pode criar uma campanha dinâmica de repescagem (ex.: <i>Perdidos há +30 dias</i>) que puxa do histórico automaticamente.
+            </div>
+          </div>
+          <DialogFooter className="gap-2">
+            <Button variant="outline" size="sm" onClick={() => { setShowSendToCampaign(false); setLocation("/campaigns"); }}>
+              Ir para Campanhas
+            </Button>
+            <Button
+              size="sm"
+              disabled={!targetCampaignId || prepareContactsMutation.isPending || addContactsToCampaignMutation.isPending}
+              onClick={handleConfirmSendToCampaign}
+            >
+              {(prepareContactsMutation.isPending || addContactsToCampaignMutation.isPending) && <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" />}
+              Adicionar à campanha
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Edit Dialog */}
       <Dialog open={!!editingLead} onOpenChange={(open) => !open && setEditingLead(null)}>
@@ -1226,7 +1493,7 @@ export default function Leads() {
 }
 
 // Grid da tabela de leads (mesmo template no cabeçalho e nas linhas)
-const LEAD_GRID = "60px minmax(130px,1.3fr) 112px minmax(120px,1.3fr) 110px 110px 52px 96px 120px 84px 78px";
+const LEAD_GRID = "28px 64px minmax(175px,1.5fr) 114px minmax(125px,1.3fr) 92px 115px 54px 90px 118px 86px 78px";
 
 /** Formata segundos/duração em texto curto (2min, 1.5h, 3d). */
 function dur(ms: number): string {

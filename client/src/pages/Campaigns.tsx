@@ -48,6 +48,16 @@ import {
   Settings,
 } from "lucide-react";
 
+type CampaignAudienceFilter = {
+  funnelStatuses?: string[];
+  temperatures?: string[];
+  inactiveDaysMin?: number;
+  vehicleQuery?: string;
+  instanceKey?: string;
+  excludeWon?: boolean;
+  excludeRecentDispatchDays?: number;
+};
+
 type Campaign = {
   id: number;
   name: string;
@@ -57,6 +67,8 @@ type Campaign = {
   bodyParams: string[] | null;
   contactIds: number[] | null;
   filterTags: string[] | null;
+  filterKind?: string | null;
+  audienceFilter?: CampaignAudienceFilter | null;
   scheduleType: string;
   scheduledAt: number | null;
   intervalDays: number | null;
@@ -70,6 +82,16 @@ type Campaign = {
   createdAt: string | Date;
   updatedAt: string | Date;
 };
+
+const CAMPAIGN_FUNNEL_OPTIONS = [
+  { value: "perdido", label: "❌ Perdidos" },
+  { value: "novo", label: "Novo" },
+  { value: "interesse_definido", label: "Interesse" },
+  { value: "pagamento_definido", label: "Pagamento" },
+  { value: "encaminhado_vendedor", label: "Com vendedor" },
+  { value: "negociando", label: "Negociando" },
+  { value: "fechado", label: "✅ Fechados (Pós-venda)" },
+];
 
 // ── Campaign Status Badge ──────────────────────────────────────────────────
 
@@ -248,8 +270,9 @@ function CampaignFormDialog({ open, onClose, campaign }: {
     { phoneNumberId: senderPhoneNumberId || undefined },
     { enabled: open }
   );
-  const contactsQuery = trpc.contact.list.useQuery({ limit: 1000 }, { enabled: open });
+  const contactsQuery = trpc.contact.list.useQuery({ limit: 200 }, { enabled: open });
   const tagsQuery = trpc.contact.tags.useQuery(undefined, { enabled: open });
+  const instancesQuery = trpc.contact.instances.useQuery(undefined, { enabled: open });
   const flowsQuery = trpc.campaign.availableFlows.useQuery(undefined, { enabled: open });
 
   const [name, setName] = useState(campaign?.name || "");
@@ -257,11 +280,44 @@ function CampaignFormDialog({ open, onClose, campaign }: {
   const [templateName, setTemplateName] = useState(campaign?.templateName || "");
   const [templateLanguage, setTemplateLanguage] = useState(campaign?.templateLanguage || "pt_BR");
   const [bodyParamsStr, setBodyParamsStr] = useState(campaign?.bodyParams?.join(", ") || "");
-  const [selectionMode, setSelectionMode] = useState<"individual" | "tags">(
-    campaign?.filterTags?.length ? "tags" : "individual"
+  const [selectionMode, setSelectionMode] = useState<"funnel" | "tags" | "individual">(
+    campaign?.audienceFilter ? "funnel" : campaign?.filterTags?.length || campaign?.filterKind ? "tags" : campaign?.contactIds?.length ? "individual" : "funnel"
   );
   const [selectedContactIds, setSelectedContactIds] = useState<number[]>(campaign?.contactIds || []);
   const [selectedTags, setSelectedTags] = useState<string[]>(campaign?.filterTags || []);
+  const [filterKind, setFilterKind] = useState<"all" | "lead" | "cliente">((campaign?.filterKind as any) || "all");
+  const [afFunnel, setAfFunnel] = useState<string[]>(campaign?.audienceFilter?.funnelStatuses || ["perdido"]);
+  const [afInactiveDays, setAfInactiveDays] = useState<string>(
+    campaign?.audienceFilter?.inactiveDaysMin ? String(campaign.audienceFilter.inactiveDaysMin) : "0"
+  );
+  const [afVehicle, setAfVehicle] = useState<string>(campaign?.audienceFilter?.vehicleQuery || "");
+  const [afInstance, setAfInstance] = useState<string>(campaign?.audienceFilter?.instanceKey || "all");
+  const [afExcludeWon, setAfExcludeWon] = useState<boolean>(campaign?.audienceFilter?.excludeWon ?? true);
+  const [afExcludeRecentDays, setAfExcludeRecentDays] = useState<string>(
+    campaign?.audienceFilter?.excludeRecentDispatchDays ? String(campaign.audienceFilter.excludeRecentDispatchDays) : "15"
+  );
+
+  const builtAudienceFilter: CampaignAudienceFilter | null = useMemo(() => {
+    if (selectionMode !== "funnel") return null;
+    const f: CampaignAudienceFilter = {
+      funnelStatuses: afFunnel.length > 0 ? afFunnel : undefined,
+      inactiveDaysMin: Number(afInactiveDays) > 0 ? Number(afInactiveDays) : undefined,
+      vehicleQuery: afVehicle.trim().length >= 2 ? afVehicle.trim() : undefined,
+      instanceKey: afInstance !== "all" ? afInstance : undefined,
+      excludeWon: afExcludeWon,
+      excludeRecentDispatchDays: Number(afExcludeRecentDays) > 0 ? Number(afExcludeRecentDays) : undefined,
+    };
+    return f;
+  }, [selectionMode, afFunnel, afInactiveDays, afVehicle, afInstance, afExcludeWon, afExcludeRecentDays]);
+
+  const audiencePreviewQuery = trpc.campaign.previewAudience.useQuery(
+    {
+      audienceFilter: builtAudienceFilter,
+      filterKind: filterKind === "all" ? null : filterKind,
+      filterTags: selectedTags.length > 0 ? selectedTags : null,
+    },
+    { enabled: open && selectionMode === "funnel" && !!builtAudienceFilter }
+  );
   const [scheduleType, setScheduleType] = useState<"once" | "recurring">(
     (campaign?.scheduleType as any) || "once"
   );
@@ -323,10 +379,21 @@ function CampaignFormDialog({ open, onClose, campaign }: {
       conversationTag: conversationTag.trim() || undefined,
     };
 
-    if (selectionMode === "individual") {
-      payload.contactIds = selectedContactIds;
-    } else {
+    if (selectionMode === "funnel") {
+      payload.audienceFilter = builtAudienceFilter;
+      payload.filterKind = filterKind === "all" ? null : filterKind;
+      payload.filterTags = selectedTags.length > 0 ? selectedTags : undefined;
+      payload.contactIds = undefined;
+    } else if (selectionMode === "tags") {
+      payload.audienceFilter = null;
       payload.filterTags = selectedTags;
+      payload.filterKind = filterKind === "all" ? null : filterKind;
+      payload.contactIds = undefined;
+    } else {
+      payload.audienceFilter = null;
+      payload.contactIds = selectedContactIds;
+      payload.filterTags = undefined;
+      payload.filterKind = null;
     }
 
     if (campaign) {
@@ -445,11 +512,211 @@ function CampaignFormDialog({ open, onClose, campaign }: {
             <p className="text-[10px] text-muted-foreground">Deixe vazio se o template não tem variáveis</p>
           </div>
 
-          {/* Note: Contact selection moved to Contacts module */}
-          <div className="bg-blue-500/10 border border-blue-500/30 rounded-lg p-3">
-            <p className="text-sm text-blue-400">
-              <strong>ℹ️ Seleção de contatos:</strong> Acesse o módulo de <strong>Contatos</strong> para selecionar quais contatos participarão desta campanha.
-            </p>
+          {/* Público / Segmentação integrada ao Funil de Leads e Contatos */}
+          <div className="space-y-3 rounded-lg border border-border bg-muted/20 p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Label className="flex items-center gap-1.5 text-sm font-semibold">
+                <Users className="h-4 w-4 text-primary" /> Público da Campanha
+              </Label>
+              <div className="flex rounded-md border border-border overflow-hidden text-xs">
+                {([
+                  { id: "funnel", label: "🎯 Funil / Repescagem" },
+                  { id: "tags", label: "🏷️ Tags / Tipo" },
+                  { id: "individual", label: `👥 Manual (${selectedContactIds.length})` },
+                ] as const).map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setSelectionMode(m.id)}
+                    className={`px-2.5 py-1 font-medium transition-colors ${
+                      selectionMode === m.id ? "bg-primary text-primary-foreground" : "bg-background text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {selectionMode === "funnel" && (
+              <div className="space-y-3">
+                <div>
+                  <label className="text-[11px] font-medium text-muted-foreground block mb-1.5">
+                    Etapas do funil (selecione uma ou mais)
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {CAMPAIGN_FUNNEL_OPTIONS.map((opt) => {
+                      const active = afFunnel.includes(opt.value);
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => setAfFunnel((prev) => active ? prev.filter((x) => x !== opt.value) : [...prev, opt.value])}
+                          className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
+                            active
+                              ? "bg-primary text-primary-foreground border-primary"
+                              : "bg-background text-muted-foreground border-border hover:text-foreground"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="text-[11px] font-medium text-muted-foreground block mb-1">Inatividade mínima</label>
+                    <select
+                      value={afInactiveDays}
+                      onChange={(e) => setAfInactiveDays(e.target.value)}
+                      className="h-8 w-full px-2 text-xs rounded-md border border-border bg-background"
+                    >
+                      <option value="0">Qualquer data</option>
+                      <option value="7">Sem falar há +7 dias</option>
+                      <option value="15">Sem falar há +15 dias</option>
+                      <option value="30">Sem falar há +30 dias</option>
+                      <option value="60">Sem falar há +60 dias</option>
+                      <option value="90">Sem falar há +90 dias</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-medium text-muted-foreground block mb-1">Veículo de interesse</label>
+                    <Input
+                      value={afVehicle}
+                      onChange={(e) => setAfVehicle(e.target.value)}
+                      placeholder="Ex: Corolla, SUV, Onix..."
+                      className="h-8 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-medium text-muted-foreground block mb-1">Instância</label>
+                    <select
+                      value={afInstance}
+                      onChange={(e) => setAfInstance(e.target.value)}
+                      className="h-8 w-full px-2 text-xs rounded-md border border-border bg-background"
+                    >
+                      <option value="all">Todas instâncias</option>
+                      {(instancesQuery.data || []).map((i: any) => (
+                        <option key={i.key} value={i.key}>{i.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {/* Travas anti-spam */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
+                  <label className="flex items-center gap-1.5 cursor-pointer text-muted-foreground">
+                    <input
+                      type="checkbox"
+                      checked={afExcludeWon}
+                      onChange={(e) => setAfExcludeWon(e.target.checked)}
+                      className="accent-primary"
+                    />
+                    Não enviar para quem já fechou compra
+                  </label>
+                  <div className="flex items-center gap-1.5 text-muted-foreground">
+                    <span>Evitar reenvio nos últimos</span>
+                    <select
+                      value={afExcludeRecentDays}
+                      onChange={(e) => setAfExcludeRecentDays(e.target.value)}
+                      className="h-7 px-1.5 text-xs rounded border border-border bg-background text-foreground"
+                    >
+                      <option value="0">sem trava</option>
+                      <option value="7">7 dias</option>
+                      <option value="15">15 dias</option>
+                      <option value="30">30 dias</option>
+                    </select>
+                  </div>
+                </div>
+
+                {/* Prévia ao vivo */}
+                <div className="rounded-md border border-primary/25 bg-primary/5 p-2.5 text-xs flex items-center justify-between gap-2">
+                  <div>
+                    {audiencePreviewQuery.isFetching ? (
+                      <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" /> Calculando público elegível…
+                      </span>
+                    ) : (
+                      <span>
+                        <strong className="text-primary text-sm">{audiencePreviewQuery.data?.total ?? 0}</strong> destinatário(s) elegível(is) no histórico
+                        {audiencePreviewQuery.data?.sample?.length ? (
+                          <span className="text-muted-foreground ml-1.5">
+                            ({audiencePreviewQuery.data.sample.slice(0, 3).map((s: any) => s.name).join(", ")}
+                            {(audiencePreviewQuery.data?.total || 0) > 3 ? "…" : ""})
+                          </span>
+                        ) : null}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {selectionMode === "tags" && (
+              <div className="space-y-2.5">
+                <div className="flex items-center gap-2">
+                  <Label className="text-xs">Tipo:</Label>
+                  {(["all", "lead", "cliente"] as const).map((k) => (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => setFilterKind(k)}
+                      className={`px-2.5 py-1 rounded text-xs border ${filterKind === k ? "bg-primary text-primary-foreground border-primary" : "bg-background text-muted-foreground border-border"}`}
+                    >
+                      {k === "all" ? "Todos" : k === "lead" ? "Só Leads" : "⭐ Só Clientes"}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {(tagsQuery.data || []).map((tag: string) => {
+                    const active = selectedTags.includes(tag);
+                    return (
+                      <button
+                        key={tag}
+                        type="button"
+                        onClick={() => setSelectedTags((prev) => active ? prev.filter((t) => t !== tag) : [...prev, tag])}
+                        className={`px-2 py-0.5 rounded-full text-xs border ${active ? "bg-primary text-primary-foreground border-primary" : "bg-background text-muted-foreground border-border"}`}
+                      >
+                        {tag}
+                      </button>
+                    );
+                  })}
+                  {(!tagsQuery.data || tagsQuery.data.length === 0) && (
+                    <span className="text-xs text-muted-foreground">Nenhuma tag cadastrada ainda.</span>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {selectionMode === "individual" && (
+              <div className="space-y-2">
+                <Input
+                  value={contactSearch}
+                  onChange={(e) => setContactSearch(e.target.value)}
+                  placeholder="Buscar contato por nome ou telefone..."
+                  className="h-8 text-xs"
+                />
+                <div className="max-h-40 overflow-y-auto border border-border rounded-md divide-y divide-border/50 bg-background">
+                  {filteredContacts.slice(0, 60).map((c: any) => {
+                    const checked = selectedContactIds.includes(c.id);
+                    return (
+                      <label key={c.id} className="flex items-center gap-2 px-2.5 py-1.5 text-xs hover:bg-muted/40 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => setSelectedContactIds((prev) => checked ? prev.filter((id) => id !== c.id) : [...prev, c.id])}
+                          className="accent-primary"
+                        />
+                        <span className="font-medium truncate">{c.name}</span>
+                        <span className="text-muted-foreground ml-auto font-mono text-[11px]">{c.phone}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Schedule */}
