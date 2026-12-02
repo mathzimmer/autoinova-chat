@@ -388,6 +388,25 @@ export default function EvolutionInstances() {
                     ))}
                   </select>
                 </div>
+                {/* Perfil/função desta instância (usado nos relatórios por instância) */}
+                <div className="mb-3">
+                  <label className="text-[10px] text-muted-foreground uppercase block mb-1">Perfil da instância</label>
+                  <select
+                    className="w-full h-8 text-sm rounded-md border border-border bg-background px-2"
+                    value={(inst as any).profile ?? ""}
+                    onChange={(e) => evoRenameMutation.mutate({ id: inst.id, profile: (e.target.value || null) as any })}
+                  >
+                    <option value="">— Não definido —</option>
+                    <option value="vendedor">Vendedor</option>
+                    <option value="pre_venda">Pré-venda</option>
+                    <option value="pos_venda">Pós-venda</option>
+                    <option value="financeiro">Financeiro</option>
+                    <option value="despachante">Despachante</option>
+                    <option value="consignadora">Consignadora/Compradora</option>
+                    <option value="marketing">Marketing</option>
+                    <option value="manutencao">Manutenção</option>
+                  </select>
+                </div>
                 <div className="flex flex-wrap gap-2">
                   {inst.status !== "connected" && (
                     <Button size="sm" variant="outline" onClick={() => handleOpenQr(inst)} className="flex-1">

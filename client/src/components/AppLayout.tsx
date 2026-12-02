@@ -60,6 +60,7 @@ const navItems: NavItem[] = [
   // Gestão & Sistema
   { icon: Smartphone, label: "Canais & Coexistência", path: "/channels", group: "gestao", matchPaths: ["/channels", "/evolution-instances"], allowedCargos: ["admin", "gerente"] },
   { icon: UsersRound, label: "Equipe", path: "/team-hub", group: "gestao", matchPaths: ["/team-hub", "/sellers", "/team", "/performance", "/coach", "/acessos"], allowedCargos: ["admin", "gerente"] },
+  { icon: LayoutDashboard, label: "Relatório do dia", path: "/relatorio-dia", group: "gestao", matchPaths: ["/relatorio-dia"], allowedCargos: ["admin", "gerente"] },
   { icon: Settings, label: "Configurações", path: "/settings", group: "gestao", matchPaths: ["/settings", "/vendor-keys"], allowedCargos: ["admin"] },
 ];
 

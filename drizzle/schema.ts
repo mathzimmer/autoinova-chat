@@ -824,6 +824,8 @@ export const contacts = pgTable("contacts", {
   purchasedVehicle:   varchar("purchasedVehicle", { length: 300 }),
   purchasedAt:        timestamp("purchasedAt"),
   lastDealValue:      integer("lastDealValue"),
+  // Crédito (espelhado do lead): "sim" | "nao" | null (não avaliado)
+  creditApproved:     varchar("creditApproved", { length: 10 }),
   isActive:       boolean("isActive").default(true).notNull(),
   createdBy:      integer("createdBy"),
   createdAt:      timestamp("createdAt").defaultNow().notNull(),
@@ -951,6 +953,9 @@ export const evolutionInstances = pgTable("evolutionInstances", {
   phone:              varchar("phone", { length: 32 }),
   sellerId:           integer("sellerId"),
   assignedUserId:     integer("assignedUserId"),
+  // Perfil/função da instância: vendedor, pre_venda, pos_venda, financeiro,
+  // despachante, consignadora, marketing, manutencao. (null = não definido)
+  profile:            varchar("profile", { length: 20 }),
   status:             evolutionInstanceStatusEnum("status").default("disconnected").notNull(),
   qrCode:             text("qrCode"),
   profilePicUrl:      varchar("profilePicUrl", { length: 512 }),

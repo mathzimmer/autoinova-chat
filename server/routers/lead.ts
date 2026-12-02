@@ -159,6 +159,18 @@ export const leadRouter = router({
         creditBank: input.approved === "sim" ? (input.bank ?? null) : null,
         updatedAt: new Date(),
       } as any).where(eq(leadsT.id, input.leadId));
+      // Espelha o crédito NO CONTATO (agenda), por telefone — pedido do gestor.
+      try {
+        const { contacts: contactsT } = await import("../../drizzle/schema");
+        const { phoneVariations } = await import("@shared/phone");
+        const { inArray: inArrayOp } = await import("drizzle-orm");
+        const vars = phoneVariations(lead.phone || "");
+        if (vars.length) {
+          await db.update(contactsT).set({ creditApproved: clear ? null : input.approved, updatedAt: new Date() } as any)
+            .where(inArrayOp(contactsT.phone, vars));
+        }
+      } catch (e) { console.error("[lead] sincronizar crédito → contato:", e); }
+
       const { logTimeline } = await import("../db");
       await logTimeline({
         conversationId: lead.conversationId, leadId: input.leadId, userId: ctx.user.id,

@@ -145,6 +145,7 @@ export const evolutionRouter = router({
       displayName: z.string().optional(),
       sellerId: z.number().nullable().optional(),
       assignedUserId: z.number().nullable().optional(),
+      profile: z.enum(["vendedor","pre_venda","pos_venda","financeiro","despachante","consignadora","marketing","manutencao"]).nullable().optional(),
     }))
     .mutation(async ({ input }) => {
       const { id, ...data } = input;

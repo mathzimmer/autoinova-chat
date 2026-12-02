@@ -157,6 +157,7 @@ import { rescueRouter } from "./routers/rescue";
 import { reengagementRouter } from "./routers/reengagement";
 import { whatsappTemplateRouter } from "./routers/whatsappTemplate";
 import { instagramCommentsRouter } from "./routers/instagramComments";
+import { dailyReportRouter } from "./routers/dailyReport";
 import { copilotRouter } from "./routers/copilot";
 import { coachRouter } from "./routers/coach";
 import { vendorRouter } from "./routers/vendor";
@@ -855,6 +856,7 @@ export const appRouter = router({
   campaign: campaignRouter,
   whatsappTemplate: whatsappTemplateRouter,
   instagramComments: instagramCommentsRouter,
+  dailyReport: dailyReportRouter,
   copilot: copilotRouter,
   coach: coachRouter,
   tokenHealth: tokenHealthRouter,

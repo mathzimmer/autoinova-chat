@@ -14,13 +14,15 @@ import { scoreLead, temperatureFromScore, combineTemperature } from "./leadScore
 
 /** Diretriz de formato do resumo (comentário da IA no lead), configurável. */
 async function commentStyleDirective(): Promise<string> {
-  const style = (await getSetting("ia_comment_style")) || "objetivo";
+  // Padrão passa a ser "equilibrado" (2 frases) — o "objetivo" (bullets) deixava
+  // o resumo com muitos tópicos. Continua configurável via setting ia_comment_style.
+  const style = (await getSetting("ia_comment_style")) || "equilibrado";
   if (style === "detalhado")
     return `\n\nESTILO DO "summary": resumo completo (3 a 5 frases) com contexto e nuances da negociação, considerando o que o CLIENTE e o VENDEDOR disseram.`;
-  if (style === "equilibrado")
-    return `\n\nESTILO DO "summary": 2 frases curtas e objetivas sobre em que pé está a negociação (cliente + vendedor).`;
-  // objetivo (padrão)
-  return `\n\nESTILO DO "summary": 3 a 4 PONTOS-CHAVE curtos, um por linha, cada um começando com "• " e no máximo ~8 palavras. Sem texto corrido. Foque no que o cliente quer, na objeção principal e no próximo passo. Considere o que o CLIENTE e o VENDEDOR disseram.`;
+  if (style === "objetivo")
+    return `\n\nESTILO DO "summary": 3 a 4 PONTOS-CHAVE curtos, um por linha, cada um começando com "• " e no máximo ~8 palavras. Sem texto corrido. Foque no que o cliente quer, na objeção principal e no próximo passo. Considere o que o CLIENTE e o VENDEDOR disseram.`;
+  // equilibrado (padrão): resumo corrido, curto, sem listão.
+  return `\n\nESTILO DO "summary": 2 frases curtas e objetivas, em texto corrido (NÃO use tópicos nem "•"), sobre em que pé está a negociação — o que o cliente quer e o próximo passo. Considere o que o CLIENTE e o VENDEDOR disseram.`;
 }
 
 export type InsightResult = {
