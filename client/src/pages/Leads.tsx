@@ -23,6 +23,23 @@ import {
 } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
 
+// ─── Selos de resultado (perda/ganho) ─────────────────────────────
+const LOSS_LABELS: Record<string, string> = {
+  credito_reprovado: "Crédito reprovado",
+  troca_avaliacao_baixa: "Troca abaixo",
+  comprou_concorrente: "Comprou concorrente",
+  vai_pensar: "Vai pensar",
+  preco_alto: "Preço alto",
+  nao_tinha_o_carro: "Não tinha o carro",
+  sumiu: "Sumiu",
+  outro: "Outro",
+};
+const DEAL_LABELS: Record<string, string> = {
+  venda: "Venda",
+  compra: "Compra",
+  consignacao: "Consignação",
+};
+
 // ─── Helpers ──────────────────────────────────────────────────────
 function formatPhone(phone: string): string {
   if (!phone) return "";
@@ -1040,7 +1057,15 @@ export default function Leads() {
                         title="Copiar ID do lead"
                         className="font-mono hover:text-foreground"
                       >#{lead.id}</button>
-                      {(lead as any).creditApproved === "sim" && <span className="text-emerald-600" title="Crédito aprovado">· 💳 Crédito</span>}
+                      {(lead as any).creditApproved === "sim" && <span className="text-emerald-600" title="Crédito aprovado">· 💳 Crédito OK</span>}
+                      {(lead as any).creditApproved === "nao" && <span className="text-red-600" title="Crédito reprovado">· 💳 Crédito reprovado</span>}
+                      {(lead as any).winPending && <span className="text-amber-600 font-medium" title="Venda detectada pela IA — confirmar">· ✅ Venda? confirmar</span>}
+                      {(lead as any).dealType && !(lead as any).winPending && (
+                        <span className="text-emerald-700 font-medium" title={`Negócio fechado: ${DEAL_LABELS[(lead as any).dealType] || (lead as any).dealType}`}>· 🏆 {DEAL_LABELS[(lead as any).dealType] || (lead as any).dealType}</span>
+                      )}
+                      {(lead as any).lossReason && lead.funnelStatus === "perdido" && (
+                        <span className="text-rose-600" title={`Motivo da perda: ${LOSS_LABELS[(lead as any).lossReason] || (lead as any).lossReason}`}>· 💔 {LOSS_LABELS[(lead as any).lossReason] || (lead as any).lossReason}</span>
+                      )}
                       {(lead as any).visitedStore && <span className="text-blue-600" title="Visitou a loja">· 🏪 Visita</span>}
                       {lead.hasTrade && <span title={`Troca: ${lead.tradeVehicle || ""}`}>· 🔄 Troca</span>}
                       {(lead as any).lostCycles > 0 && <span className="text-amber-600" title="Ciclos perdidos anteriores">· {(lead as any).lostCycles}x perdido</span>}

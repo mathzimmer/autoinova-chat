@@ -248,6 +248,9 @@ export const contactsRouter = router({
               temperature: ld.temperature || "frio",
               vehicleInterest: ld.vehicleInterest || null,
               creditApproved: ld.creditApproved || null,
+              lossReason: (ld as any).lossReason || null,
+              dealType: (ld as any).dealType || null,
+              winPending: !!(ld as any).winPending,
               reactivations: ld.reactivations || 0,
             } : null;
             c.lastConversation = latestConv ? {

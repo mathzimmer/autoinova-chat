@@ -3125,6 +3125,10 @@ export async function listContacts(opts?: {
   const db = await getDb();
   if (!db) return { contacts: [], total: 0 };
   const conditions: any[] = [eq(contacts.isActive, true)];
+  // Esconde da agenda os contatos de rede social (DM Instagram/Facebook): o "telefone"
+  // deles é um id de plataforma (instagram_… / facebook_…), não serve pra ligar/WhatsApp
+  // e só polui a lista. Esses leads continuam no inbox/funil.
+  conditions.push(sql`COALESCE(${contacts.phone}, '') !~* '^(instagram|facebook)_'`);
   if (opts?.kind) {
     conditions.push(eq(contacts.kind, opts.kind));
   }
@@ -3266,6 +3270,9 @@ export async function getContactByPhone(phone: string) {
 export async function createContact(data: Omit<InsertContact, "id" | "createdAt" | "updatedAt">) {
   const db = await getDb();
   if (!db) throw new Error("DB not available");
+  // Não cria contato na agenda para DM de rede social (Instagram/Facebook) — polui a
+  // agenda com ids de plataforma e sem telefone. Esses leads vivem no inbox/funil.
+  if (/^(instagram|facebook)_/i.test(String((data as any).phone || ""))) return null;
   const result = await db.insert(contacts).values(data).returning({ id: contacts.id });
   const id = result[0].id;
   return getContactById(id);

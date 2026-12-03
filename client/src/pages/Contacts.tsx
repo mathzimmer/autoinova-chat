@@ -25,6 +25,19 @@ import { useLocation } from "wouter";
 import { formatDistanceToNow } from "date-fns";
 import { ptBR } from "date-fns/locale";
 
+const LOSS_LABELS: Record<string, string> = {
+  credito_reprovado: "Crédito reprovado", troca_avaliacao_baixa: "Troca: avaliação baixa",
+  comprou_concorrente: "Comprou em outra loja", vai_pensar: "Vai pensar", preco_alto: "Preço alto",
+  nao_tinha_o_carro: "Não tínhamos o carro", sumiu: "Sumiu", outro: "Outro",
+};
+const DEAL_LABELS: Record<string, string> = { venda: "Venda", compra: "Compra", consignacao: "Consignação" };
+/** Rótulo amigável do "telefone" quando é um id de plataforma (Instagram/Facebook). */
+function phoneOrChannel(phone: string, fmt: (p: string) => string): string {
+  if (/^instagram_/.test(phone)) return "📷 Instagram (direct)";
+  if (/^facebook_/.test(phone)) return "💬 Facebook (messenger)";
+  return fmt(phone);
+}
+
 // ─── Types ──────────────────────────────────────────────────────
 interface TalkedInstance {
   key: string;
@@ -887,6 +900,21 @@ export default function ContactsPage() {
                             {funnelInfo.label}
                           </Badge>
                         )}
+                        {contact.leadSummary?.creditApproved === "sim" && (
+                          <Badge variant="outline" className="text-[10px] px-1.5 py-0 border-emerald-500/40 text-emerald-700">💳 Crédito OK</Badge>
+                        )}
+                        {contact.leadSummary?.creditApproved === "nao" && (
+                          <Badge variant="outline" className="text-[10px] px-1.5 py-0 border-red-500/40 text-red-600">💳 Crédito reprovado</Badge>
+                        )}
+                        {(contact.leadSummary as any)?.winPending && (
+                          <Badge variant="outline" className="text-[10px] px-1.5 py-0 border-emerald-500/40 text-emerald-700">✅ Venda detectada</Badge>
+                        )}
+                        {(contact.leadSummary as any)?.dealType && (
+                          <Badge variant="outline" className="text-[10px] px-1.5 py-0 border-emerald-500/40 text-emerald-700">✅ {DEAL_LABELS[(contact.leadSummary as any).dealType] || (contact.leadSummary as any).dealType}</Badge>
+                        )}
+                        {(contact.leadSummary as any)?.lossReason && (
+                          <Badge variant="outline" className="text-[10px] px-1.5 py-0 border-red-500/40 text-red-600">💔 {LOSS_LABELS[(contact.leadSummary as any).lossReason] || (contact.leadSummary as any).lossReason}</Badge>
+                        )}
                       </div>
                       {contact.purchasedVehicle ? (
                         <div className="text-xs text-emerald-600 dark:text-emerald-400 font-medium truncate max-w-[280px] mt-0.5">
@@ -913,7 +941,7 @@ export default function ContactsPage() {
                     <td className="p-3 align-top">
                       <div className="flex items-center gap-1.5">
                         <Phone className="h-3 w-3 text-muted-foreground shrink-0" />
-                        <span className="font-mono text-xs">{formatPhone(contact.phone)}</span>
+                        <span className="font-mono text-xs">{phoneOrChannel(contact.phone, formatPhone)}</span>
                       </div>
                       {contact.email && (
                         <div className="flex items-center gap-1.5 mt-1 text-muted-foreground">
