@@ -283,6 +283,12 @@ export default function ContactsPage() {
   });
 
   const reconcileQuery = trpc.contact.reconcileDryRun.useQuery(undefined, { enabled: false });
+  const runBackfill = trpc.customers.runBackfill.useMutation({
+    onSuccess: (r: any) => {
+      toast.success(`Consolidado! ${r?.pessoasUnicas ?? "?"} pessoas únicas · ${r?.gruposComDuplicados ?? 0} com duplicados vinculados.`, { duration: 15000 });
+    },
+    onError: (e: any) => toast.error("Erro ao consolidar: " + e.message),
+  });
   const bulkImportMutation = trpc.contact.bulkImport.useMutation({
     onSuccess: (result) => {
       toast.success(`Importação concluída: ${result.created} criados, ${result.skipped} duplicados ignorados`);
@@ -593,6 +599,18 @@ export default function ContactsPage() {
             title="Só relata o estado dos vínculos (não altera nada)"
           >
             <Filter className="h-3.5 w-3.5 mr-1" /> {reconcileQuery.isFetching ? "Analisando..." : "Diagnóstico de vínculos"}
+          </Button>
+          <Button
+            variant="outline" size="sm" className="h-8 text-xs"
+            onClick={() => {
+              if (confirm("Consolidar vínculos agora? Cria a pessoa canônica e liga leads, conversas e contatos. É aditivo (não apaga nada). Recomendado fazer um backup antes.")) {
+                runBackfill.mutate();
+              }
+            }}
+            disabled={runBackfill.isPending}
+            title="Vincula tudo à pessoa canônica (customerId). Aditivo, não apaga."
+          >
+            <Filter className="h-3.5 w-3.5 mr-1" /> {runBackfill.isPending ? "Consolidando..." : "Consolidar vínculos"}
           </Button>
           <Button variant="outline" size="sm" className="h-8 text-xs" onClick={() => fileInputRef.current?.click()}>
             <Upload className="h-3.5 w-3.5 mr-1" /> Importar Excel
