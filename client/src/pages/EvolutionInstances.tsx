@@ -713,6 +713,24 @@ export default function EvolutionInstances() {
                       ))}
                     </select>
                   </div>
+                  <div>
+                    <label className="text-[10px] text-muted-foreground uppercase block mb-1">Perfil da instância</label>
+                    <select
+                      className="w-full text-xs rounded-md border border-border bg-background h-8 px-2"
+                      value={(inst as any).profile ?? ""}
+                      onChange={(e) => oRenameMutation.mutate({ id: inst.id, profile: (e.target.value || null) as any })}
+                    >
+                      <option value="">— Não definido —</option>
+                      <option value="vendedor">Vendedor</option>
+                      <option value="pre_venda">Pré-venda</option>
+                      <option value="pos_venda">Pós-venda</option>
+                      <option value="financeiro">Financeiro</option>
+                      <option value="despachante">Despachante</option>
+                      <option value="consignadora">Consignadora/Compradora</option>
+                      <option value="marketing">Marketing</option>
+                      <option value="manutencao">Manutenção</option>
+                    </select>
+                  </div>
 
                   {/* Saúde ao vivo da Coexistência (WAL persistente + eco do celular + token) */}
                   {(() => {

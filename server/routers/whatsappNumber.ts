@@ -113,6 +113,7 @@ export const whatsappNumberRouter = router({
       id: z.number(),
       displayName: z.string().min(1).max(120).optional(),
       assignedUserId: z.number().nullable().optional(),
+      profile: z.enum(["vendedor","pre_venda","pos_venda","financeiro","despachante","consignadora","marketing","manutencao"]).nullable().optional(),
     }))
     .mutation(async ({ ctx, input }) => {
       const member = await currentTeamMember(ctx);
@@ -121,6 +122,7 @@ export const whatsappNumberRouter = router({
       const patch: any = {};
       if (input.displayName !== undefined) patch.displayName = input.displayName.trim();
       if (input.assignedUserId !== undefined) patch.assignedUserId = input.assignedUserId;
+      if (input.profile !== undefined) patch.profile = input.profile;
       await updateWhatsappNumber(input.id, patch);
       return { success: true };
     }),

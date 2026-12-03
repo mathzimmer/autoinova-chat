@@ -1050,6 +1050,8 @@ export const whatsappNumbers = pgTable("whatsappNumbers", {
   accessToken:    text("accessToken"),
   sellerId:       integer("sellerId"),
   assignedUserId: integer("assignedUserId"),
+  // Perfil/função da instância (vendedor, pos_venda, financeiro, etc.) — igual Evolution.
+  profile:        varchar("profile", { length: 20 }),
   isActive:       boolean("isActive").default(true).notNull(),
   // 'normal' = IA do CRM responde; 'meta_agent' = agente da Meta responde (CRM só observa + handoff)
   mode:           varchar("mode", { length: 20 }).default("normal"),

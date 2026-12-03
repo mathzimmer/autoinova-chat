@@ -79,6 +79,8 @@ export interface DigestLeadItem {
   temperature: string;
   unanswered: boolean;
   waitingMinutes: number | null;
+  mensagens: number;            // nº de mensagens no período
+  respostaMediaMin: number | null; // tempo médio de resposta do vendedor (min)
   visitedStore: boolean;
   creditApproved: string | null;
   quality: string | null;
@@ -301,6 +303,27 @@ export async function saveDailyDigestConfig(
   return next;
 }
 
+// Frases de encerramento/cortesia: se a ÚLTIMA do cliente for isso, NÃO conta
+// como "não respondido" (ele só fechou o papo). Pergunta sempre conta.
+const CLOSING_PHRASES = [
+  "obrigado", "obrigada", "obg", "vlw", "valeu", "ok", "okay", "blz", "beleza",
+  "vou pensar", "vou ver", "depois te falo", "depois falo", "mais tarde", "qualquer coisa te chamo",
+  "qualquer coisa chamo", "to vendo", "tô vendo", "ta bom", "tá bom", "tudo bem", "show", "perfeito",
+  "entendi", "combinado", "fechado", "att", "abraço", "abraco", "grato", "grata", "👍", "🙏", "✅",
+];
+function norm(s: string): string {
+  return String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").trim();
+}
+export function isClosingMessage(text: string): boolean {
+  const t = norm(text);
+  if (!t) return false;
+  if (/[?]/.test(t)) return false; // pergunta sempre precisa de resposta
+  // palavras que indicam pedido/dúvida mesmo sem "?"
+  if (/(quanto|preco|preço|valor|tem |possui|consegue|pode |poderia|financ|parcel|entrada|troca|quando|onde|como |qual|quais|manda|envia|foto|disponivel|disponível)/.test(t)) return false;
+  if (t.length <= 3) return true; // "ok", "👍", "blz"
+  return CLOSING_PHRASES.some((p) => t === norm(p) || t.startsWith(norm(p)) || (t.length <= 25 && t.includes(norm(p))));
+}
+
 export async function buildDailySellerDigest(opts?: {
   date?: string;
   days?: number;
@@ -438,16 +461,27 @@ export async function buildDailySellerDigest(opts?: {
     periodLeads.map((l) => recentConvByLead.get(l.id)?.id || l.conversationId).filter(Boolean)
   ));
 
-  const [vehRows, insightRows, lastMsgRes] = await Promise.all([
+  const [vehRows, insightRows, lastMsgRes, allMsgRes] = await Promise.all([
     vehIds.length ? db.select({ id: vehiclesTable.id, brand: vehiclesTable.brand, model: vehiclesTable.model, year: vehiclesTable.year }).from(vehiclesTable).where(inArray(vehiclesTable.id, vehIds)) : Promise.resolve([]),
     relevantConvIds.length ? db.select().from(conversationInsights).where(inArray(conversationInsights.conversationId, relevantConvIds)) : Promise.resolve([]),
     relevantConvIds.length
       ? db.execute(sql`
-          SELECT DISTINCT ON ("conversationId") "conversationId", "senderType", "createdAt"
+          SELECT DISTINCT ON ("conversationId") "conversationId", "senderType", "createdAt", "content"
           FROM messages
           WHERE "conversationId" IN (${sql.join(relevantConvIds.map((id) => sql`${id}`), sql`, `)})
             AND "senderType" <> 'internal'
           ORDER BY "conversationId", id DESC
+        `).catch(() => [])
+      : Promise.resolve([]),
+    // Mensagens do PERÍODO (p/ nº de mensagens + tempo de resposta do vendedor).
+    relevantConvIds.length
+      ? db.execute(sql`
+          SELECT "conversationId", "senderType", "createdAt"
+          FROM messages
+          WHERE "conversationId" IN (${sql.join(relevantConvIds.map((id) => sql`${id}`), sql`, `)})
+            AND "senderType" <> 'internal'
+            AND "createdAt" >= ${new Date(startMs).toISOString()} AND "createdAt" <= ${new Date(endMs).toISOString()}
+          ORDER BY "conversationId", id ASC
         `).catch(() => [])
       : Promise.resolve([]),
   ]);
@@ -455,9 +489,23 @@ export async function buildDailySellerDigest(opts?: {
   const vehById = new Map<number, any>(vehRows.map((v: any) => [v.id, v]));
   const insightByConv = new Map<number, any>(insightRows.map((r: any) => [r.conversationId, r]));
   const lastMsgRows: any[] = Array.isArray(lastMsgRes) ? lastMsgRes : ((lastMsgRes as any)?.rows || []);
-  const lastSenderByConv = new Map<number, { senderType: string; createdAt: Date }>();
+  const lastSenderByConv = new Map<number, { senderType: string; createdAt: Date; content: string }>();
   for (const r of lastMsgRows) {
-    lastSenderByConv.set(Number(r.conversationId), { senderType: r.senderType, createdAt: new Date(r.createdAt) });
+    lastSenderByConv.set(Number(r.conversationId), { senderType: r.senderType, createdAt: new Date(r.createdAt), content: String(r.content || "") });
+  }
+  // Agregados por conversa: nº de mensagens + tempo médio de 1ª resposta do vendedor.
+  const allMsgRows: any[] = Array.isArray(allMsgRes) ? allMsgRes : ((allMsgRes as any)?.rows || []);
+  const statsByConv = new Map<number, { count: number; responses: number[]; _lastCust: number | null }>();
+  for (const r of allMsgRows) {
+    const cid = Number(r.conversationId);
+    let s = statsByConv.get(cid);
+    if (!s) { s = { count: 0, responses: [], _lastCust: null }; statsByConv.set(cid, s); }
+    s.count++;
+    const t = new Date(r.createdAt).getTime();
+    if (r.senderType === "customer") { if (s._lastCust == null) s._lastCust = t; }
+    else if (r.senderType === "agent" || r.senderType === "bot") {
+      if (s._lastCust != null) { s.responses.push((t - s._lastCust) / 60000); s._lastCust = null; }
+    }
   }
 
   const groups = new Map<string, DigestSellerGroup>();
@@ -558,7 +606,12 @@ export async function buildDailySellerDigest(opts?: {
     const member = linkedMemberId ? memberById.get(linkedMemberId) : null;
     const lastMsg = lastSenderByConv.get(convId);
     const closedOrLost = lead.funnelStatus === "fechado" || lead.funnelStatus === "perdido";
-    const unanswered = !closedOrLost && lastMsg?.senderType === "customer";
+    // "Não respondido" = última é do cliente, MAS não conta se for só encerramento/cortesia.
+    const unanswered = !closedOrLost && lastMsg?.senderType === "customer" && !isClosingMessage(lastMsg?.content || "");
+    // nº de mensagens + tempo médio de resposta do vendedor (do período).
+    const st = statsByConv.get(convId);
+    const mensagens = st?.count || 0;
+    const respostaMediaMin = st && st.responses.length ? Math.round(st.responses.reduce((a, b) => a + b, 0) / st.responses.length) : null;
     let waitingMinutes: number | null = null;
     if (unanswered) {
       const since = Number(conv?.lastCustomerMessageAt || 0) || Number(conv?.lastMessageAt || 0) || (lastMsg?.createdAt ? lastMsg.createdAt.getTime() : 0);
@@ -599,6 +652,8 @@ export async function buildDailySellerDigest(opts?: {
       temperature: lead.temperature || "frio",
       unanswered,
       waitingMinutes,
+      mensagens,
+      respostaMediaMin,
       visitedStore: !!lead.visitedStore,
       creditApproved: lead.creditApproved || null,
       quality: (lead as any).quality || null,

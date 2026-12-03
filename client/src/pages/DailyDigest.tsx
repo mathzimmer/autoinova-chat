@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   CalendarDays, Users, AlertTriangle, Flame, Trophy, CreditCard,
   MessageSquare, Copy, Send, Settings2, Loader2, RefreshCw, Bot, Clock,
@@ -290,6 +291,12 @@ export default function DailyDigest() {
   const [tempFilter, setTempFilter] = useState<string>("all");
   const [signalFilter, setSignalFilter] = useState<"all" | "new" | "visited" | "credit" | "ads" | "high_quality">("all");
   const [searchText, setSearchText] = useState("");
+  // Balão da conversa (ver sem sair do Meu Dia)
+  const [balaoConv, setBalaoConv] = useState<{ id: number; name: string } | null>(null);
+  const balaoMsgs = trpc.message.list.useQuery(
+    { conversationId: balaoConv?.id as number },
+    { enabled: !!balaoConv }
+  );
 
   const { data: digest, isLoading, isFetching, refetch } = trpc.lead.dailyDigest.useQuery(
     { startDate, endDate },
@@ -644,6 +651,10 @@ export default function DailyDigest() {
                     )}
                     {f.signals && l.visitedStore && <span className="text-[10px] text-blue-600">🏪 Visitou</span>}
                     {f.signals && l.creditApproved === "sim" && <span className="text-[10px] text-emerald-700">💳 Crédito OK</span>}
+                    {f.signals && l.creditApproved === "nao" && <span className="text-[10px] text-red-600">💳 Crédito reprovado</span>}
+                    {typeof l.score === "number" && <span className="text-[10px] text-sky-700" title="Chance de venda">🎯 {l.score}%</span>}
+                    {l.mensagens != null && <span className="text-[10px] text-muted-foreground" title="Mensagens no período">💬 {l.mensagens}</span>}
+                    {l.respostaMediaMin != null && <span className="text-[10px] text-muted-foreground" title="Tempo médio de resposta do vendedor">⏱️ {l.respostaMediaMin}min</span>}
                   </div>
 
                   {payParts.length > 0 && (
@@ -675,10 +686,18 @@ export default function DailyDigest() {
                     size="sm"
                     variant="outline"
                     className="h-7 px-2.5 text-xs gap-1"
-                    onClick={() => setLocation(`/inbox?conv=${l.conversationId}`)}
+                    onClick={() => setBalaoConv({ id: l.conversationId, name: l.name })}
+                    title="Ver a conversa sem sair da tela"
                   >
-                    <MessageSquare className="h-3 w-3" /> Chat
+                    <MessageSquare className="h-3 w-3" /> Ver conversa
                   </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-2 text-xs"
+                    onClick={() => setLocation(`/inbox?conv=${l.conversationId}`)}
+                    title="Abrir no inbox completo"
+                  >↗</Button>
                 </div>
               </div>
             );
@@ -1260,6 +1279,37 @@ export default function DailyDigest() {
         <div className="space-y-3">
           {filteredGroups.map((g) => renderGroupCard(g))}
         </div>
+      )}
+
+      {/* Balão da conversa — ver sem sair do Meu Dia */}
+      {balaoConv && (
+        <Dialog open onOpenChange={(o) => { if (!o) setBalaoConv(null); }}>
+          <DialogContent className="max-w-lg max-h-[80vh] overflow-hidden flex flex-col">
+            <DialogHeader><DialogTitle className="text-base">Conversa — {balaoConv.name}</DialogTitle></DialogHeader>
+            <div className="flex-1 overflow-y-auto space-y-2 pr-1 py-1">
+              {balaoMsgs.isLoading ? (
+                <p className="text-sm text-muted-foreground">Carregando...</p>
+              ) : !((balaoMsgs.data as any[])?.length) ? (
+                <p className="text-sm text-muted-foreground">Sem mensagens.</p>
+              ) : (balaoMsgs.data as any[]).map((m: any) => {
+                const mine = m.senderType === "agent" || m.senderType === "bot";
+                return (
+                  <div key={m.id} className={`flex ${mine ? "justify-end" : "justify-start"}`}>
+                    <div className={`max-w-[80%] rounded-lg px-3 py-1.5 text-sm ${mine ? "bg-primary text-primary-foreground" : "bg-muted"}`}>
+                      {m.content || `[${m.messageType}]`}
+                      <div className={`text-[10px] mt-0.5 ${mine ? "text-primary-foreground/70" : "text-muted-foreground"}`}>
+                        {new Date(m.createdAt).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <Button size="sm" variant="outline" className="mt-2 self-end" onClick={() => { setLocation(`/inbox?conv=${balaoConv.id}`); setBalaoConv(null); }}>
+              Abrir no inbox completo
+            </Button>
+          </DialogContent>
+        </Dialog>
       )}
     </div>
   );

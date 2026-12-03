@@ -17,7 +17,6 @@ import CampaignsHub from "./pages/CampaignsHub";
 import TeamHub from "./pages/TeamHub";
 import AiStudioHub from "./pages/AiStudioHub";
 import InstagramHub from "./pages/InstagramHub";
-import RelatorioDia from "./pages/RelatorioDia";
 import { useEffect } from "react";
 import { useLocation, useSearch } from "wouter";
 
@@ -97,11 +96,6 @@ function Router() {
       </Route>
       <Route path={"/ai-audit"}>
         <AppLayout><AiStudioHub defaultTab="audit" /></AppLayout>
-      </Route>
-
-      {/* Relatório gerencial do dia */}
-      <Route path={"/relatorio-dia"}>
-        <AppLayout><RelatorioDia /></AppLayout>
       </Route>
 
       {/* Hub Instagram dedicado */}
