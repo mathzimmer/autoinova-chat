@@ -296,6 +296,43 @@ export default function ContactsPage() {
   });
 
   const reconcileQuery = trpc.contact.reconcileDryRun.useQuery(undefined, { enabled: false });
+  const exportQuery = trpc.contact.exportRows.useQuery(
+    {
+      search: debouncedSearch || undefined,
+      tag: selectedTag || undefined,
+      source: selectedSource || undefined,
+      kind: selectedKind || undefined,
+      createdByInstance: selectedInstance || undefined,
+      funnelStatus: selectedFunnel || undefined,
+      campaignParticipant: filterByCampaign === "active" ? true : undefined,
+    },
+    { enabled: false },
+  );
+  const [exporting, setExporting] = useState(false);
+  const handleExportExcel = async () => {
+    setExporting(true);
+    try {
+      const r = await exportQuery.refetch();
+      const rows = r.data || [];
+      if (!rows.length) { toast.error("Nenhum contato para exportar com os filtros atuais."); return; }
+      const ws = XLSX.utils.json_to_sheet(rows);
+      // Larguras de coluna automáticas (até 40)
+      const headers = Object.keys(rows[0] || {});
+      (ws as any)["!cols"] = headers.map((h) => {
+        const max = Math.max(h.length, ...rows.slice(0, 500).map((x: any) => String(x[h] ?? "").length));
+        return { wch: Math.min(Math.max(max + 2, 10), 40) };
+      });
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, "Contatos");
+      const hoje = new Date().toISOString().slice(0, 10);
+      XLSX.writeFile(wb, `contatos-autoinova-${hoje}.xlsx`);
+      toast.success(`${rows.length} contato(s) exportado(s).`);
+    } catch (e: any) {
+      toast.error("Falha ao exportar: " + (e?.message || "erro desconhecido"));
+    } finally {
+      setExporting(false);
+    }
+  };
   const runBackfill = trpc.customers.runBackfill.useMutation({
     onSuccess: (r: any) => {
       toast.success(`Consolidado! ${r?.pessoasUnicas ?? "?"} pessoas únicas · ${r?.gruposComDuplicados ?? 0} com duplicados vinculados.`, { duration: 15000 });
@@ -627,6 +664,14 @@ export default function ContactsPage() {
           </Button>
           <Button variant="outline" size="sm" className="h-8 text-xs" onClick={() => fileInputRef.current?.click()}>
             <Upload className="h-3.5 w-3.5 mr-1" /> Importar Excel
+          </Button>
+          <Button
+            variant="outline" size="sm" className="h-8 text-xs"
+            onClick={handleExportExcel}
+            disabled={exporting}
+            title="Exporta os contatos (respeitando os filtros atuais) para uma planilha Excel"
+          >
+            <Download className="h-3.5 w-3.5 mr-1" /> {exporting ? "Exportando..." : "Exportar Excel"}
           </Button>
           <input
             ref={fileInputRef}

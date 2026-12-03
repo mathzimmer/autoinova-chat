@@ -563,25 +563,33 @@ export async function buildDailySellerDigest(opts?: {
       if (conv.channel === "whatsapp" && conv.instanceName) {
         const pnid = String(conv.instanceName);
         const rec = officialByPnid.get(pnid);
-        instanceKey = `official:${pnid}`;
-        instanceLabel = rec?.displayName || rec?.phoneDisplay || pnid;
-        channelType = rec?.mode === "agent_v2" ? "Recepção IA" : "Oficial";
-        instancePhone = rec?.phoneDisplay || null;
-        if (rec?.assignedUserId) linkedMemberId = rec.assignedUserId;
+        // Só vira um "vendedor/instância" próprio se o número ainda estiver cadastrado.
+        // Instâncias já excluídas caem no balde genérico (Matriz) e não poluem o filtro.
+        if (rec) {
+          instanceKey = `official:${pnid}`;
+          instanceLabel = rec.displayName || rec.phoneDisplay || pnid;
+          channelType = rec.mode === "agent_v2" ? "Recepção IA" : "Oficial";
+          instancePhone = rec.phoneDisplay || null;
+          if (rec.assignedUserId) linkedMemberId = rec.assignedUserId;
+        }
       } else if (conv.channel === "zernio" && conv.instanceName) {
         const acc = String(conv.instanceName);
         const rec = zernioByAcc.get(acc);
-        instanceKey = `zernio:${acc}`;
-        instanceLabel = rec?.displayName || rec?.phone || "Recepção";
-        channelType = "Zernio";
-        instancePhone = rec?.phone || null;
+        if (rec) {
+          instanceKey = `zernio:${acc}`;
+          instanceLabel = rec.displayName || rec.phone || "Recepção";
+          channelType = "Zernio";
+          instancePhone = rec.phone || null;
+        }
       } else if (conv.channel === "evolution" && conv.instanceName) {
         const ename = String(conv.instanceName);
         const rec = evoByName.get(ename);
-        instanceKey = ename;
-        instanceLabel = rec?.displayName || ename;
-        channelType = "Evolution";
-        instancePhone = rec?.phone || null;
+        if (rec) {
+          instanceKey = ename;
+          instanceLabel = rec.displayName || ename;
+          channelType = "Evolution";
+          instancePhone = rec.phone || null;
+        }
       } else if (conv.channel === "instagram") {
         instanceKey = conv.instanceName ? `ig:${conv.instanceName}` : "instagram";
         instanceLabel = "Instagram";

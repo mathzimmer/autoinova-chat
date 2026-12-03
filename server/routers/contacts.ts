@@ -3,7 +3,7 @@ import { z } from "zod";
 import { and, desc, eq, ilike, inArray, isNull, like, ne, or } from "drizzle-orm";
 import { protectedProcedure, adminProcedure, router } from "../_core/trpc";
 import {
-  getDb, listContacts, getContactById, getContactByPhone, createContact, updateContact,
+  getDb, listContacts, exportContacts, getContactById, getContactByPhone, createContact, updateContact,
   deleteContact, bulkCreateContacts, getAllContactTags,
   createTemplateSend, listTemplateSends, getSetting, upsertSetting,
 } from "../db";
@@ -72,6 +72,69 @@ export const contactsRouter = router({
     }
     return { total, leads: leadsCount, clientes: clientesCount, lostLeads: Number(lostRows[0]?.cnt || 0) };
   }),
+
+  /** Exporta os contatos (respeitando os filtros atuais) já formatados para planilha. */
+  exportRows: adminProcedure
+    .input(z.object({
+      search: z.string().optional(),
+      tag: z.string().optional(),
+      source: z.string().optional(),
+      kind: z.string().optional(),
+      createdByInstance: z.string().optional(),
+      funnelStatus: z.string().optional(),
+      campaignParticipant: z.boolean().optional(),
+    }).optional())
+    .query(async ({ input }) => {
+      const FUNNEL: Record<string, string> = {
+        novo: "Novo", interesse_definido: "Interesse definido", pagamento_definido: "Pagamento definido",
+        dados_pessoais: "Dados pessoais", dados_troca: "Dados da troca", encaminhado_vendedor: "Encaminhado ao vendedor",
+        negociando: "Negociando", fechado: "Fechado (ganho)", perdido: "Perdido",
+      };
+      const LOSS: Record<string, string> = {
+        credito_reprovado: "Crédito reprovado", troca_avaliacao_baixa: "Troca abaixo", comprou_concorrente: "Comprou concorrente",
+        vai_pensar: "Vai pensar", preco_alto: "Preço alto", nao_tinha_o_carro: "Não tinha o carro", sumiu: "Sumiu", outro: "Outro",
+      };
+      const DEAL: Record<string, string> = { venda: "Venda", compra: "Compra", consignacao: "Consignação" };
+      const TEMP: Record<string, string> = { quente: "Quente", morno: "Morno", frio: "Frio" };
+      const CRED: Record<string, string> = { sim: "Aprovado", nao: "Reprovado" };
+      const fmtPhone = (p?: string | null) => {
+        const d = String(p || "").replace(/\D/g, "");
+        if (!d) return "";
+        const n = d.startsWith("55") && d.length > 11 ? d.slice(2) : d;
+        if (n.length === 11) return `(${n.slice(0, 2)}) ${n.slice(2, 7)}-${n.slice(7)}`;
+        if (n.length === 10) return `(${n.slice(0, 2)}) ${n.slice(2, 6)}-${n.slice(6)}`;
+        return n;
+      };
+      const fmtDate = (d?: Date | string | null) => {
+        if (!d) return "";
+        const dt = new Date(d);
+        return isNaN(dt.getTime()) ? "" : dt.toLocaleDateString("pt-BR");
+      };
+      const rows = await exportContacts(input || {});
+      return rows.map((c: any) => ({
+        Nome: c.name || "",
+        Telefone: fmtPhone(c.phone),
+        Email: c.email || "",
+        CPF: c.cpf || "",
+        Nascimento: c.birthDate || "",
+        Cidade: c.city || "",
+        Endereço: c.address || "",
+        Tipo: c.kind === "cliente" ? "Cliente" : c.kind === "lead" ? "Lead" : (c.kind || ""),
+        Etapa: FUNNEL[c.leadFunnelStatus] || c.leadFunnelStatus || "",
+        Temperatura: TEMP[c.leadTemperature] || c.leadTemperature || "",
+        "Veículo de interesse": c.leadVehicleInterest || "",
+        Crédito: CRED[c.creditApproved] || "",
+        "Último resultado": DEAL[c.lastDealType] || "",
+        "Motivo da perda": LOSS[c.lastLossReason] || "",
+        "Veículo comprado": c.purchasedVehicle || "",
+        "Valor do negócio": c.lastDealValue ? Number(c.lastDealValue) : "",
+        Origem: c.source || "",
+        Instância: c.createdByInstance || "",
+        Tags: Array.isArray(c.tags) ? c.tags.join(", ") : "",
+        Observações: c.notes || "",
+        "Criado em": fmtDate(c.createdAt),
+      }));
+    }),
 
   list: adminProcedure
     .input(z.object({

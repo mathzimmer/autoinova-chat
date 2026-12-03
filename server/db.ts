@@ -3111,7 +3111,7 @@ export async function getInactiveLeadsForRescue(
 
 // ─── Contacts ───────────────────────────────────────────────────────────────
 
-export async function listContacts(opts?: {
+type ContactListOpts = {
   search?: string;
   tag?: string;
   source?: string;
@@ -3121,9 +3121,11 @@ export async function listContacts(opts?: {
   limit?: number;
   offset?: number;
   campaignParticipant?: boolean;
-}) {
-  const db = await getDb();
-  if (!db) return { contacts: [], total: 0 };
+};
+
+/** Monta as condições de filtro da agenda (compartilhado por listContacts e exportContacts).
+ *  Retorna `null` quando o filtro escolhido garante zero resultados. */
+async function buildContactConditions(db: any, opts?: ContactListOpts): Promise<any[] | null> {
   const conditions: any[] = [eq(contacts.isActive, true)];
   // Esconde da agenda os contatos de rede social (DM Instagram/Facebook): o "telefone"
   // deles é um id de plataforma (instagram_… / facebook_…), não serve pra ligar/WhatsApp
@@ -3138,8 +3140,8 @@ export async function listContacts(opts?: {
       .select({ id: leads.id, phone: leads.phone })
       .from(leads)
       .where(and(eq(leads.isLead, true), eq(leads.funnelStatus, opts.funnelStatus as any)));
-    if (matchingLeads.length === 0) return { contacts: [], total: 0 };
-    const leadIds = matchingLeads.map((l) => l.id);
+    if (matchingLeads.length === 0) return null;
+    const leadIds = matchingLeads.map((l: any) => l.id);
     const expanded = new Set<string>();
     for (const l of matchingLeads) {
       if (!l.phone) continue;
@@ -3234,6 +3236,14 @@ export async function listContacts(opts?: {
       sql`${contacts.id} IN (SELECT DISTINCT "contactId" FROM "campaignDispatches")`
     );
   }
+  return conditions;
+}
+
+export async function listContacts(opts?: ContactListOpts) {
+  const db = await getDb();
+  if (!db) return { contacts: [], total: 0 };
+  const conditions = await buildContactConditions(db, opts);
+  if (conditions === null) return { contacts: [], total: 0 };
   const where = and(...conditions);
   const safeLimit = Math.min(Math.max(opts?.limit || 50, 1), 200);
   const safeOffset = Math.max(opts?.offset || 0, 0);
@@ -3242,6 +3252,54 @@ export async function listContacts(opts?: {
     db.select({ count: sql<number>`count(*)` }).from(contacts).where(where),
   ]);
   return { contacts: rows, total: Number(countResult[0]?.count || 0) };
+}
+
+/** Exporta contatos (respeitando os MESMOS filtros da agenda), já com os campos
+ *  vivos do lead vinculado (etapa, temperatura, veículo). Cap de segurança: 50k linhas. */
+export async function exportContacts(opts?: ContactListOpts) {
+  const db = await getDb();
+  if (!db) return [] as any[];
+  const conditions = await buildContactConditions(db, opts);
+  if (conditions === null) return [] as any[];
+  const where = and(...conditions);
+  const rows = await db
+    .select()
+    .from(contacts)
+    .where(where)
+    .orderBy(desc(contacts.createdAt))
+    .limit(50000);
+  if (rows.length === 0) return [];
+
+  // Enriquecimento: etapa do funil / temperatura / veículo de interesse do lead vinculado,
+  // casando por qualquer variação de telefone.
+  const expanded = new Set<string>();
+  for (const c of rows) {
+    if (!c.phone) continue;
+    for (const v of phoneVariations(c.phone)) expanded.add(v);
+    expanded.add(c.phone);
+  }
+  const phoneArr = Array.from(expanded);
+  const leadRows = phoneArr.length
+    ? await db
+        .select({
+          phone: leads.phone,
+          funnelStatus: leads.funnelStatus,
+          temperature: leads.temperature,
+          vehicleInterest: leads.vehicleInterest,
+        })
+        .from(leads)
+        .where(and(eq(leads.isLead, true), inArray(leads.phone, phoneArr.slice(0, 20000))))
+    : [];
+  const leadByNorm = new Map<string, any>();
+  for (const ld of leadRows) {
+    const norm = normalizePhone(ld.phone) || String(ld.phone || "").replace(/\D/g, "");
+    if (norm && !leadByNorm.has(norm)) leadByNorm.set(norm, ld);
+  }
+  return rows.map((c: any) => {
+    const norm = normalizePhone(c.phone) || String(c.phone || "").replace(/\D/g, "");
+    const ld = leadByNorm.get(norm);
+    return { ...c, leadFunnelStatus: ld?.funnelStatus ?? null, leadTemperature: ld?.temperature ?? null, leadVehicleInterest: ld?.vehicleInterest ?? null };
+  });
 }
 
 export async function getContactById(id: number) {
