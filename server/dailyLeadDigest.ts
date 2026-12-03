@@ -81,6 +81,9 @@ export interface DigestLeadItem {
   waitingMinutes: number | null;
   mensagens: number;            // nº de mensagens no período
   respostaMediaMin: number | null; // tempo médio de resposta do vendedor (min)
+  lossReason: string | null;    // motivo da perda (se perdido)
+  dealType: string | null;      // venda | compra | consignacao (se ganho)
+  winPending: boolean;          // IA detectou venda, aguardando confirmação
   visitedStore: boolean;
   creditApproved: string | null;
   quality: string | null;
@@ -654,6 +657,9 @@ export async function buildDailySellerDigest(opts?: {
       waitingMinutes,
       mensagens,
       respostaMediaMin,
+      lossReason: (lead as any).lossReason || null,
+      dealType: (lead as any).dealType || null,
+      winPending: !!(lead as any).winPending,
       visitedStore: !!lead.visitedStore,
       creditApproved: lead.creditApproved || null,
       quality: (lead as any).quality || null,

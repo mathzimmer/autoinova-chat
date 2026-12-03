@@ -28,15 +28,15 @@ export function normalizePhone(phone: string): string {
   // Remove + ou 0 à esquerda
   if (digits.startsWith("0")) digits = digits.substring(1);
 
-  // Adiciona código do país se faltar
-  if (!digits.startsWith("55")) {
-    if (digits.length === 11) {
-      digits = "55" + digits;
-    } else if (digits.length === 10) {
-      digits = "55" + digits;
-    } else if (digits.length === 8 || digits.length === 9) {
-      digits = "55" + digits;
-    }
+  // Código do país por COMPRIMENTO (não por prefixo):
+  // um número de 10 ou 11 dígitos é SEMPRE nacional (DDD + número) — mesmo que
+  // comece com "55" (o DDD 55, de Santa Maria/RS, colide com o código do país).
+  // Nenhum número internacional válido tem 10/11 dígitos (o mínimo é 12 = 55+DDD+8),
+  // então nesses casos adicionamos o país com segurança. 12/13 já é internacional.
+  if (digits.length === 10 || digits.length === 11) {
+    digits = "55" + digits;
+  } else if (!digits.startsWith("55") && (digits.length === 8 || digits.length === 9)) {
+    digits = "55" + digits; // sem DDD — melhor esforço
   }
 
   // Celular sem o 9º dígito: 55 + DDD(2) + [6-9]XXXXXXX = 12 dígitos → insere o 9

@@ -39,6 +39,10 @@ export type InsightResult = {
   visitedStore: boolean | null;
   leadQuality: "bom" | "ruim" | null;
   qualityReason: string;
+  // Desfecho detectado automaticamente:
+  outcome: "andamento" | "ganho" | "perdido";
+  dealType: "" | "venda" | "compra" | "consignacao";
+  lossReason: "" | "credito_reprovado" | "troca_avaliacao_baixa" | "comprou_concorrente" | "vai_pensar" | "preco_alto" | "nao_tinha_o_carro" | "sumiu" | "outro";
   funnelStage: "novo" | "interesse_definido" | "pagamento_definido" | "dados_pessoais" | "dados_troca" | "negociando";
   // Dados cadastrais extraídos (só o que o cliente informou explicitamente)
   nomeCompleto: string;
@@ -68,6 +72,9 @@ Sua tarefa é avaliar friamente o potencial de fechamento e retornar um JSON EXA
   "visitedStore": true | false | null,
   "leadQuality": "bom" | "ruim" | null,
   "qualityReason": "<1 frase curta: por que é bom ou ruim>",
+  "outcome": "andamento" | "ganho" | "perdido",
+  "dealType": "" | "venda" | "compra" | "consignacao",
+  "lossReason": "" | "credito_reprovado" | "troca_avaliacao_baixa" | "comprou_concorrente" | "vai_pensar" | "preco_alto" | "nao_tinha_o_carro" | "sumiu" | "outro",
   "funnelStage": "novo" | "interesse_definido" | "pagamento_definido" | "dados_pessoais" | "dados_troca" | "negociando",
   "nomeCompleto": "<nome completo do cliente se ele informou, senão ''>",
   "email": "<email se o cliente informou, senão ''>",
@@ -105,6 +112,23 @@ Marque "ruim" quando houver sinal claro de que NÃO vai comprar, por exemplo:
 - Só pesquisando preço, sem intenção real, ou quer valor muito abaixo.
 - É revenda/concorrente/curioso, ou pede coisa que a loja não trabalha.
 Use null quando a conversa AINDA não dá base — não chute. Prefira null a errar.
+
+DESFECHO (outcome / dealType / lossReason) — classifique só com base no que a conversa COMPROVA:
+- outcome "ganho": há sinal CLARO de que fechou — "fechamos", "pode faturar", "assinei", "vou buscar o carro", vendedor confirmando a venda. Então preencha dealType:
+  • "venda" = o CLIENTE comprou um carro da loja.
+  • "compra" = a LOJA comprou o carro do cliente.
+  • "consignacao" = a loja pegou o carro do cliente em consignação.
+- outcome "perdido": a negociação MORREU. Preencha lossReason com o motivo mais provável:
+  • "credito_reprovado" = crédito negado/nome restrito.
+  • "troca_avaliacao_baixa" = não gostou do valor oferecido pela troca.
+  • "comprou_concorrente" = comprou/fechou em outra loja.
+  • "vai_pensar" = indeciso, "vou pensar", esfriou sem motivo forte.
+  • "preco_alto" = achou caro / queria valor bem abaixo.
+  • "nao_tinha_o_carro" = a loja não tinha o veículo que ele queria.
+  • "sumiu" = parou de responder.
+  • "outro" = outro motivo.
+- outcome "andamento": ainda está negociando/ativo, sem fechar nem morrer. Nesse caso dealType e lossReason ficam "".
+NUNCA invente um desfecho: na dúvida use "andamento".
 
 DADOS CADASTRAIS (nomeCompleto, email, cidade, cpf, dataNascimento, anoTroca, kmTroca, formaPagamento, entrada):
 Extraia SOMENTE o que o CLIENTE informou EXPLICITAMENTE na conversa. NUNCA invente, deduza ou gere números.
@@ -197,6 +221,9 @@ export async function analyzeConversation(conversationId: number): Promise<Insig
       kmTroca: String(json.kmTroca || "").slice(0, 20).trim(),
       formaPagamento: String(json.formaPagamento || "").slice(0, 30).trim(),
       entrada: String(json.entrada || "").slice(0, 30).trim(),
+      outcome: (["ganho", "perdido"].includes(String(json.outcome)) ? json.outcome : "andamento") as any,
+      dealType: (["venda", "compra", "consignacao"].includes(String(json.dealType)) ? json.dealType : "") as any,
+      lossReason: (["credito_reprovado","troca_avaliacao_baixa","comprou_concorrente","vai_pensar","preco_alto","nao_tinha_o_carro","sumiu","outro"].includes(String(json.lossReason)) ? json.lossReason : "") as any,
     };
   } catch (err) {
     console.error(`[Intel] Falha ao analisar conversa ${conversationId}:`, err);
@@ -289,12 +316,43 @@ export async function analyzeConversation(conversationId: number): Promise<Insig
       parsed.score = compScore;
       parsed.temperature = upd.temperature as InsightResult["temperature"];
 
+      // Desfecho automático: PERDA é marcada sozinha (seguro); VENDA fica PENDENTE
+      // de confirmação em 1 clique (pra não disparar evento de compra errado à Meta).
+      const jaFinalizado = lead.funnelStatus === "fechado" || lead.funnelStatus === "perdido";
+      if (!jaFinalizado) {
+        if (parsed.outcome === "perdido") {
+          upd.funnelStatus = "perdido";
+          if (parsed.lossReason) upd.lossReason = parsed.lossReason;
+        } else if (parsed.outcome === "ganho") {
+          upd.winPending = true;                           // aguarda confirmação
+          if (parsed.dealType) upd.dealType = parsed.dealType; // sugestão do tipo
+        }
+      }
+
       // A IA NÃO decide qualidade nem visita — quem marca é o VENDEDOR.
       await db.update(leads).set(upd as any).where(eq(leads.id, lead.id));
       await db.update(conversationInsights)
         .set({ score: compScore, temperature: upd.temperature as any })
         .where(eq(conversationInsights.conversationId, conversationId))
         .catch(() => {});
+
+      // PERDA detectada: registra no histórico do lead E espelha no contato.
+      if (!jaFinalizado && parsed.outcome === "perdido") {
+        const motivo = parsed.lossReason || "outro";
+        try {
+          const { logTimeline } = await import("./db");
+          await logTimeline({ conversationId, leadId: lead.id, userId: null as any, action: "perda_detectada", details: { motivo } });
+        } catch { /* noop */ }
+        if (conv0?.phone) {
+          try {
+            const { contacts } = await import("../drizzle/schema");
+            const { phoneVariations } = await import("@shared/phone");
+            const { inArray } = await import("drizzle-orm");
+            const vars = phoneVariations(conv0.phone);
+            if (vars.length) await db.update(contacts).set({ lastLossReason: motivo, updatedAt: new Date() } as any).where(inArray(contacts.phone, vars));
+          } catch { /* noop */ }
+        }
+      }
     }
   } catch { /* opcional */ }
 

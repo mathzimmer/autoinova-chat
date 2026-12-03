@@ -189,6 +189,46 @@ export const leadRouter = router({
       return { success: true };
     }),
 
+  // Confirma (1 clique) a VENDA detectada pela IA: marca fechado + tipo + dispara CAPI.
+  confirmWin: protectedProcedure
+    .input(z.object({ leadId: z.number(), dealType: z.enum(["venda", "compra", "consignacao"]) }))
+    .mutation(async ({ input, ctx }) => {
+      const db = await getDb();
+      if (!db) throw new Error("DB indisponível");
+      const { leads: leadsT } = await import("../../drizzle/schema");
+      const lead = (await db.select().from(leadsT).where(eq(leadsT.id, input.leadId)).limit(1))[0];
+      if (!lead) throw new Error("Lead não encontrado");
+      await db.update(leadsT).set({ funnelStatus: "fechado", dealType: input.dealType, winPending: false, updatedAt: new Date() } as any).where(eq(leadsT.id, input.leadId));
+      try {
+        const { trackLeadProgress } = await import("../metaConversions");
+        void trackLeadProgress(input.leadId, { funnelStatus: "fechado" });
+      } catch (e) { console.error("[CAPI] venda confirmada:", e); }
+      try {
+        const { logTimeline } = await import("../db");
+        await logTimeline({ conversationId: lead.conversationId, leadId: input.leadId, userId: ctx.user.id, action: "venda_confirmada", details: { tipo: input.dealType } });
+      } catch { /* noop */ }
+      // Espelha o tipo de negócio no CONTATO (ficha na agenda).
+      try {
+        const { contacts: contactsT } = await import("../../drizzle/schema");
+        const { phoneVariations } = await import("@shared/phone");
+        const { inArray: inArrayOp } = await import("drizzle-orm");
+        const vars = phoneVariations(lead.phone || "");
+        if (vars.length) await db.update(contactsT).set({ lastDealType: input.dealType, updatedAt: new Date() } as any).where(inArrayOp(contactsT.phone, vars));
+      } catch { /* noop */ }
+      return { success: true };
+    }),
+
+  // Descarta a venda detectada (não foi venda) — tira o "pendente".
+  dismissWin: protectedProcedure
+    .input(z.object({ leadId: z.number() }))
+    .mutation(async ({ input }) => {
+      const db = await getDb();
+      if (!db) throw new Error("DB indisponível");
+      const { leads: leadsT } = await import("../../drizzle/schema");
+      await db.update(leadsT).set({ winPending: false, updatedAt: new Date() } as any).where(eq(leadsT.id, input.leadId));
+      return { success: true };
+    }),
+
   /**
    * Qualidade do lead — o vendedor diz "quero mais clientes assim" (bom) ou
    * "cliente ruim". É o sinal de MAIOR prioridade: manda mais que crédito e IA.

@@ -399,6 +399,12 @@ export const contactsRouter = router({
     return getAllContactTags();
   }),
 
+  // Diagnóstico de vínculos (DRY-RUN): só relata, não altera nada.
+  reconcileDryRun: adminProcedure.query(async () => {
+    const { dryRunReconcile } = await import("../reconcile");
+    return dryRunReconcile();
+  }),
+
   /**
    * Backfill: preenche e normaliza a origem (1ª instância cronológica) de contatos
    * cruzando telefone → TODAS as conversas (Oficial, Evolution, Zernio, Instagram, Matriz),

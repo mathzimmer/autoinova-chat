@@ -282,6 +282,7 @@ export default function ContactsPage() {
     },
   });
 
+  const reconcileQuery = trpc.contact.reconcileDryRun.useQuery(undefined, { enabled: false });
   const bulkImportMutation = trpc.contact.bulkImport.useMutation({
     onSuccess: (result) => {
       toast.success(`Importação concluída: ${result.created} criados, ${result.skipped} duplicados ignorados`);
@@ -574,6 +575,24 @@ export default function ContactsPage() {
           >
             <Filter className="h-3.5 w-3.5 mr-1" />
             {backfillMutation.isPending ? "Sincronizando..." : "Vincular origens & leads"}
+          </Button>
+          <Button
+            variant="outline" size="sm" className="h-8 text-xs"
+            onClick={async () => {
+              const r = await reconcileQuery.refetch();
+              const d: any = r.data;
+              if (!d) { toast.error("Não consegui gerar o diagnóstico."); return; }
+              toast.info(
+                `LEADS ${d.leads.total} — sem vínculo cliente: ${d.leads.semCustomerId} · telefone a normalizar: ${d.leads.telefonesQueMudam} · duplicados: ${d.leads.duplicadosPorTelefone} · sem contato: ${d.leads.semContato}\n` +
+                `CONTATOS ${d.contatos.total} — sem vínculo cliente: ${d.contatos.semCustomerId} · telefone a normalizar: ${d.contatos.telefonesQueMudam} · duplicados: ${d.contatos.duplicadosPorTelefone} · sem lead: ${d.contatos.semLead}`,
+                { duration: 20000 }
+              );
+              console.log("[Reconcile dry-run]", d);
+            }}
+            disabled={reconcileQuery.isFetching}
+            title="Só relata o estado dos vínculos (não altera nada)"
+          >
+            <Filter className="h-3.5 w-3.5 mr-1" /> {reconcileQuery.isFetching ? "Analisando..." : "Diagnóstico de vínculos"}
           </Button>
           <Button variant="outline" size="sm" className="h-8 text-xs" onClick={() => fileInputRef.current?.click()}>
             <Upload className="h-3.5 w-3.5 mr-1" /> Importar Excel

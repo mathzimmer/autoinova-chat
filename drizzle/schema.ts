@@ -179,6 +179,10 @@ export const leads = pgTable("leads", {
   creditConditions: varchar("creditConditions", { length: 255 }), // condições de parcela
   creditBank:      varchar("creditBank", { length: 40 }),        // banco
   score:           integer("score").default(0),
+  // ── Desfecho detectado pela IA (automático) ────────────────────────────────
+  lossReason:      varchar("lossReason", { length: 30 }),   // motivo da perda (credito_reprovado, troca_avaliacao_baixa, comprou_concorrente, vai_pensar, preco_alto, nao_tinha_o_carro, sumiu, outro)
+  dealType:        varchar("dealType", { length: 20 }),     // tipo do negócio ganho: venda | compra | consignacao
+  winPending:      boolean("winPending").default(false).notNull(), // IA detectou venda, aguardando confirmação em 1 clique
   city:            varchar("city", { length: 255 }),
   email:           varchar("email", { length: 320 }),
   cpf:             varchar("cpf", { length: 14 }),
@@ -826,6 +830,9 @@ export const contacts = pgTable("contacts", {
   lastDealValue:      integer("lastDealValue"),
   // Crédito (espelhado do lead): "sim" | "nao" | null (não avaliado)
   creditApproved:     varchar("creditApproved", { length: 10 }),
+  // Desfecho espelhado do lead (histórico na ficha do contato)
+  lastLossReason:     varchar("lastLossReason", { length: 30 }), // motivo da última perda
+  lastDealType:       varchar("lastDealType", { length: 20 }),   // venda | compra | consignacao (último ganho)
   isActive:       boolean("isActive").default(true).notNull(),
   createdBy:      integer("createdBy"),
   createdAt:      timestamp("createdAt").defaultNow().notNull(),

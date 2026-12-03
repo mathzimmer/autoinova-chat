@@ -372,6 +372,22 @@ export default function DailyDigest() {
     onError: (e: any) => toast.error("Erro ao enviar: " + e.message),
   });
 
+  // Confirmar / descartar venda detectada pela IA (1 clique)
+  const confirmWin = trpc.lead.confirmWin.useMutation({
+    onSuccess: () => { refetch(); toast.success("Venda confirmada! 🎉"); },
+    onError: (e: any) => toast.error(e.message),
+  });
+  const dismissWin = trpc.lead.dismissWin.useMutation({
+    onSuccess: () => { refetch(); toast.success("Ok, não era venda."); },
+    onError: (e: any) => toast.error(e.message),
+  });
+  const LOSS_LABELS: Record<string, string> = {
+    credito_reprovado: "Crédito reprovado", troca_avaliacao_baixa: "Avaliação da troca baixa",
+    comprou_concorrente: "Comprou em outra loja", vai_pensar: "Vai pensar / indeciso",
+    preco_alto: "Achou o preço alto", nao_tinha_o_carro: "Não tínhamos o carro", sumiu: "Parou de responder", outro: "Outro",
+  };
+  const DEAL_LABELS: Record<string, string> = { venda: "Venda", compra: "Compra", consignacao: "Consignação" };
+
   // Lista de todas as instâncias presentes no período
   const allGroups = useMemo(() => {
     if (!digest) return [];
@@ -655,7 +671,31 @@ export default function DailyDigest() {
                     {typeof l.score === "number" && <span className="text-[10px] text-sky-700" title="Chance de venda">🎯 {l.score}%</span>}
                     {l.mensagens != null && <span className="text-[10px] text-muted-foreground" title="Mensagens no período">💬 {l.mensagens}</span>}
                     {l.respostaMediaMin != null && <span className="text-[10px] text-muted-foreground" title="Tempo médio de resposta do vendedor">⏱️ {l.respostaMediaMin}min</span>}
+                    {l.funnelStatus === "perdido" && l.lossReason && (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-500/10 text-red-600">💔 {LOSS_LABELS[l.lossReason] || l.lossReason}</span>
+                    )}
+                    {l.funnelStatus === "fechado" && l.dealType && (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700">✅ {DEAL_LABELS[l.dealType] || l.dealType}</span>
+                    )}
                   </div>
+
+                  {l.winPending && (
+                    <div className="flex items-center gap-1.5 mt-1 rounded-md bg-emerald-500/10 border border-emerald-500/20 px-2 py-1">
+                      <span className="text-[11px] text-emerald-700 font-medium">✅ Venda detectada{l.dealType ? ` (${DEAL_LABELS[l.dealType]})` : ""} — confirmar?</span>
+                      <select
+                        className="h-6 text-[11px] rounded border border-emerald-500/30 bg-background px-1 ml-auto"
+                        defaultValue={l.dealType || "venda"}
+                        onChange={(e) => confirmWin.mutate({ leadId: l.leadId, dealType: e.target.value as any })}
+                        disabled={confirmWin.isPending}
+                        title="Confirmar o tipo de negócio"
+                      >
+                        <option value="venda">Confirmar: Venda</option>
+                        <option value="compra">Confirmar: Compra</option>
+                        <option value="consignacao">Confirmar: Consignação</option>
+                      </select>
+                      <button type="button" className="text-[11px] text-muted-foreground hover:text-red-600" onClick={() => dismissWin.mutate({ leadId: l.leadId })} disabled={dismissWin.isPending} title="Não foi venda">✕</button>
+                    </div>
+                  )}
 
                   {payParts.length > 0 && (
                     <div className="text-[11px] text-muted-foreground">
