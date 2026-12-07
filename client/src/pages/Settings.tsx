@@ -9,6 +9,7 @@ import { Settings as SettingsIcon, Bot, Save, RotateCcw, Info, CheckCircle2, Ale
 import { Input } from "@/components/ui/input";
 import { Slider } from "@/components/ui/slider";
 import { toast } from "sonner";
+import OsLinkCard from "@/components/OsLinkCard";
 
 type LayerKey = "core" | "commercial" | "personality";
 
@@ -732,6 +733,7 @@ export default function Settings() {
 
           {activeTab === "integrations" && (
             <>
+              <OsLinkCard />
               <WhatsAppConnectCard />
               <MetaCapiCard />
               <Card className="bg-card border-border">

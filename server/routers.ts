@@ -178,6 +178,7 @@ import { flowRouter } from "./routers/flow";
 import { agentRouter } from "./routers/agent";
 import { agentV2Router } from "./routers/agentV2";
 import { contactsRouter } from "./routers/contacts";
+import { osLinkRouter } from "./routers/osLink";
 import { currentTeamMember } from "./routers/_helpers";
 
 /**
@@ -876,6 +877,7 @@ export const appRouter = router({
   reminder: reminderRouter,
   scheduledMessage: scheduledMessageRouter,
   capi: capiRouter,
+  osLink: osLinkRouter,
 });
 
 export type AppRouter = typeof appRouter;

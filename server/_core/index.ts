@@ -1388,6 +1388,12 @@ async function startServer() {
     }
   });
 
+  // Ligação com o Auto Inova OS (2026-12): o OS lê os dados das mensagens e avisa o vendedor
+  {
+    const { registerOsLinkRoutes } = await import("../osLink");
+    registerOsLinkRoutes(app);
+  }
+
   // Generic webhook endpoint (compatible with Chatwoot/n8n)
   app.post("/api/webhook/generic", async (req, res) => {
     // Segurança: exige API key ativa (tabela vendorApiKeys) no header X-Api-Key

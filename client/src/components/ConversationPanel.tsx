@@ -11,6 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Bot, UserCheck, Phone, Car, CreditCard, ArrowLeftRight, Target, Zap, ZapOff, Pencil, Save, X, Mail, StickyNote, DollarSign, ExternalLink, Link2, FileText, UserCog, Trash2, Copy, GitBranch, PlayCircle, PauseCircle, Megaphone, Loader2, ClipboardList, Plus, RotateCcw } from "lucide-react";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { toast } from "sonner";
+import OsLeadCard from "@/components/OsLeadCard";
 
 const FUNNEL_STAGES: { value: string; label: string }[] = [
   { value: "novo", label: "Novo" },
@@ -391,6 +392,8 @@ ${(lead as any).notes || "N/A"}
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto">
+      {/* ── Auto Inova OS: etapa, resumo e "É cliente / Pessoal" (2026-12) ── */}
+      <OsLeadCard conversationId={conversationId} />
       {/* ── ATENDIMENTO (IA + estado + atendente unificados) ── */}
       {panelTab === "control" && (
       <div className="p-4 border-b border-border shrink-0 space-y-3">
