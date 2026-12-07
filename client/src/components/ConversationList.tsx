@@ -169,9 +169,14 @@ export default function ConversationList({ selectedId, onSelect, instance = "mat
     return filtered;
   }, [conversations, agentFilter, myTeamMemberId, labelFilter, convLabelMap]);
 
-  // Auto-seleciona a 1ª conversa visível (da lista filtrada) quando nada está selecionado
+  // Auto-seleciona a 1ª conversa visível SÓ no desktop (lg+), onde a lista e o chat
+  // aparecem lado a lado. No celular isso quebrava o botão "voltar": ao fechar a
+  // conversa (selectedId = null) o efeito reabria a 1ª na hora. No mobile o usuário
+  // escolhe a conversa manualmente.
   useEffect(() => {
     if (selectedId != null) return;
+    const isDesktop = typeof window !== "undefined" && window.matchMedia("(min-width: 1024px)").matches;
+    if (!isDesktop) return;
     const first = filteredConversations[0] as any;
     if (first?.id) onSelect(first.id);
   }, [filteredConversations, selectedId, onSelect]);
