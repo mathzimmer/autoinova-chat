@@ -205,8 +205,8 @@ export default function ConversationList({ selectedId, onSelect, instance = "mat
   return (
     <div className="flex flex-col h-full bg-sidebar border-r border-border overflow-hidden">
       {/* Header - fixed height */}
-      <div className="shrink-0 p-4 pb-3 border-b border-border">
-        <div className="flex items-center justify-between mb-3">
+      <div className="shrink-0 p-3 sm:p-4 pb-3 border-b border-border">
+        <div className="flex items-center justify-between mb-3 gap-2">
           <h2 className="text-lg font-semibold text-sidebar-foreground flex items-center gap-2">
             <MessageSquare className="h-5 w-5 text-primary" />
             Conversas

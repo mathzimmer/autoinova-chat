@@ -836,9 +836,9 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
     <div className="flex flex-col h-full bg-background">
 
       {/* ── Header ── */}
-      <div className="h-16 border-b border-border flex items-center px-4 gap-3 shrink-0 bg-[#f0f2f5]">
+      <div className="h-16 border-b border-border flex items-center px-2 sm:px-4 gap-1.5 sm:gap-3 shrink-0 bg-[#f0f2f5]">
         {onBack && (
-          <Button variant="ghost" size="icon" onClick={onBack} className="lg:hidden h-8 w-8 text-[#54656f] hover:text-[#111b21]">
+          <Button variant="ghost" size="icon" onClick={onBack} className="lg:hidden h-8 w-8 shrink-0 text-[#54656f] hover:text-[#111b21]">
             <ArrowLeft className="h-4 w-4" />
           </Button>
         )}
@@ -881,7 +881,7 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
           <h3 className="text-sm font-semibold text-[#111b21] truncate">
             {conversation?.contactName || conversation?.phone || "Carregando..."}
           </h3>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 overflow-x-auto [&>*]:shrink-0 [&::-webkit-scrollbar]:hidden" style={{ scrollbarWidth: "none" }}>
             {conversation?.phone && !conversation.phone.startsWith("instagram_") && !conversation.phone.startsWith("facebook_") && (
               <span className="text-xs text-[#54656f] flex items-center gap-1">
                 <Phone className="h-3 w-3" />{conversation.phone}
@@ -939,7 +939,7 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
         {/* ── Buscar nesta conversa ── */}
         <Button
           variant="ghost" size="icon"
-          className={`h-8 w-8 hover:bg-[#e9edef] ${showChatSearch ? "text-primary bg-[#e9edef]" : "text-[#54656f] hover:text-[#111b21]"}`}
+          className={`h-8 w-8 shrink-0 hover:bg-[#e9edef] ${showChatSearch ? "text-primary bg-[#e9edef]" : "text-[#54656f] hover:text-[#111b21]"}`}
           title="Buscar mensagens nesta conversa"
           onClick={() => setShowChatSearch((v) => !v)}
         >
@@ -949,7 +949,7 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
         {/* ── Ir para o lead ── */}
         <Button
           variant="ghost" size="icon"
-          className="h-8 w-8 text-[#54656f] hover:text-[#111b21] hover:bg-[#e9edef]"
+          className="h-8 w-8 shrink-0 text-[#54656f] hover:text-[#111b21] hover:bg-[#e9edef]"
           title="Ir para o lead"
           onClick={() => {
             const leadId = (conversation as any)?.leadId;
@@ -962,7 +962,7 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
         {/* ── Etiquetas ── */}
         <Popover open={labelPopoverOpen} onOpenChange={setLabelPopoverOpen}>
           <PopoverTrigger asChild>
-            <Button variant="ghost" size="icon" className="h-8 w-8 text-[#54656f] hover:text-[#111b21] hover:bg-[#e9edef]" title="Etiquetas">
+            <Button variant="ghost" size="icon" className="h-8 w-8 shrink-0 text-[#54656f] hover:text-[#111b21] hover:bg-[#e9edef]" title="Etiquetas">
               <Tag className="h-4 w-4" />
             </Button>
           </PopoverTrigger>
@@ -1007,7 +1007,7 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
         {/* ── Lembretes ── */}
         <Popover open={reminderPopoverOpen} onOpenChange={setReminderPopoverOpen}>
           <PopoverTrigger asChild>
-            <Button variant="ghost" size="icon" className={`h-8 w-8 hover:bg-[#e9edef] ${(myReminders || []).length > 0 ? "text-amber-500 hover:text-amber-600" : "text-[#54656f] hover:text-[#111b21]"}`} title="Lembrar-me desta conversa">
+            <Button variant="ghost" size="icon" className={`h-8 w-8 shrink-0 hover:bg-[#e9edef] ${(myReminders || []).length > 0 ? "text-amber-500 hover:text-amber-600" : "text-[#54656f] hover:text-[#111b21]"}`} title="Lembrar-me desta conversa">
               <AlarmClock className="h-4 w-4" />
             </Button>
           </PopoverTrigger>
@@ -1670,6 +1670,30 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
                 >
                   <Smile className="h-4 w-4 text-emerald-600" /> Emojis
                 </button>
+                {/* No mobile, estas ações ficam aqui no menu (os botões soltos somem p/ sobrar espaço ao texto) */}
+                <div className="sm:hidden border-t border-[#e9edef] my-0.5" />
+                <button
+                  type="button"
+                  disabled={isWindowExpired}
+                  onClick={() => { setAttachMenuOpen(false); setShowVehiclePhotosDialog(true); }}
+                  className="sm:hidden w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium text-[#111b21] hover:bg-[#f0f2f5] disabled:opacity-40"
+                >
+                  <Car className="h-4 w-4 text-[#00a884]" /> Fotos do veículo
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setAttachMenuOpen(false); setNoteMode(v => !v); }}
+                  className="sm:hidden w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium text-[#111b21] hover:bg-[#f0f2f5]"
+                >
+                  <StickyNote className="h-4 w-4 text-amber-600" /> Nota interna
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setAttachMenuOpen(false); if (newMessage.trim()) setShowScheduleDialog(true); else toast.info("Escreva a mensagem primeiro, depois agende."); }}
+                  className="sm:hidden w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium text-[#111b21] hover:bg-[#f0f2f5]"
+                >
+                  <CalendarClock className="h-4 w-4 text-blue-600" /> Agendar envio
+                </button>
               </PopoverContent>
             </Popover>
 
@@ -1677,7 +1701,7 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
               variant="ghost" size="icon"
               onClick={() => { setShowVehiclePhotosDialog(true); }}
               disabled={isSending || isWindowExpired}
-              className="shrink-0 h-9 w-9 text-[#54656f] hover:text-[#111b21] hover:bg-[#e9edef]"
+              className="hidden sm:inline-flex shrink-0 h-9 w-9 text-[#54656f] hover:text-[#111b21] hover:bg-[#e9edef]"
               title="Enviar fotos de um veículo do estoque"
             >
               <Car className="h-5 w-5" />
@@ -1686,7 +1710,7 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
               variant="ghost" size="icon"
               onClick={() => setNoteMode(v => !v)}
               disabled={isSending}
-              className={`shrink-0 hover:bg-[#e9edef] ${noteMode ? "text-amber-600 bg-amber-500/15" : "text-[#54656f] hover:text-[#111b21]"}`}
+              className={`hidden sm:inline-flex shrink-0 hover:bg-[#e9edef] ${noteMode ? "text-amber-600 bg-amber-500/15" : "text-[#54656f] hover:text-[#111b21]"}`}
               title="Nota interna (só a equipe vê)"
             >
               <StickyNote className="h-5 w-5" />
@@ -1719,7 +1743,7 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
                 variant="ghost" size="icon"
                 onClick={() => { if (newMessage.trim()) setShowScheduleDialog(true); else toast.info("Escreva a mensagem primeiro, depois clique para agendar."); }}
                 disabled={isSending}
-                className="shrink-0 h-9 w-9 text-[#54656f] hover:text-[#111b21] hover:bg-[#e9edef]"
+                className="hidden sm:inline-flex shrink-0 h-9 w-9 text-[#54656f] hover:text-[#111b21] hover:bg-[#e9edef]"
                 title="Agendar envio"
               >
                 <CalendarClock className="h-5 w-5" />

@@ -86,7 +86,7 @@ export default function Inbox() {
   return (
     <div className="h-full flex flex-col overflow-hidden">
       {/* ── Seletor de canal/instância (Números Oficiais/Coexistência em destaque) ── */}
-      <div className="shrink-0 flex items-center gap-1.5 px-3 py-2 border-b border-border bg-card overflow-x-auto" style={{ scrollbarWidth: "none" }}>
+      <div className="shrink-0 flex items-center gap-1.5 px-2 sm:px-3 py-2 border-b border-border bg-card overflow-x-auto [&::-webkit-scrollbar]:hidden" style={{ scrollbarWidth: "none", WebkitOverflowScrolling: "touch" }}>
         {/* 1) Números Oficiais & Coexistência (protagonistas) */}
         {(officialInstances || []).map((inst: any) => {
           const isAiTriage = inst.mode === "agent_v2";
