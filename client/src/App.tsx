@@ -6,6 +6,7 @@ import ErrorBoundary from "./components/ErrorBoundary";
 import { ThemeProvider } from "./contexts/ThemeContext";
 import Home from "./pages/Home";
 import Inbox from "./pages/Inbox";
+import MeuPainel from "./pages/MeuPainel";
 import Dashboard from "./pages/Dashboard";
 import Settings from "./pages/Settings";
 import TeamLogin from "./pages/TeamLogin";
@@ -36,6 +37,11 @@ function Router() {
   return (
     <Switch>
       <Route path={"/"} component={Home} />
+      <Route path={"/vendedor"}>
+        <AppLayout>
+          <MeuPainel />
+        </AppLayout>
+      </Route>
       <Route path={"/inbox"}>
         <AppLayout>
           <Inbox />

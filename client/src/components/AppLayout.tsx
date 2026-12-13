@@ -50,6 +50,7 @@ const NAV_GROUPS: { key: NavItem["group"]; label: string }[] = [
 
 const navItems: NavItem[] = [
   // Operação
+  { icon: Smartphone, label: "Meu Painel", path: "/vendedor", group: "operacao", matchPaths: ["/vendedor"] },
   { icon: MessageSquare, label: "Inbox", path: "/inbox", group: "operacao", matchPaths: ["/inbox"] },
   { icon: TrendingUp, label: "Vendas & Funil", path: "/crm", group: "operacao", matchPaths: ["/crm", "/funnel", "/leads", "/contacts", "/vehicles"] },
   { icon: LayoutDashboard, label: "Dashboard", path: "/dashboard", group: "operacao", matchPaths: ["/dashboard"], allowedCargos: ["admin", "gerente"] },

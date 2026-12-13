@@ -4,17 +4,23 @@ import { getLoginUrl } from "@/const";
 import { Bot, MessageSquare, Zap, Shield, Car, ArrowRight, Loader2 } from "lucide-react";
 import { useLocation } from "wouter";
 import { useEffect } from "react";
+import { trpc } from "@/lib/trpc";
 
 export default function Home() {
   const { user, loading, isAuthenticated } = useAuth();
   const [, setLocation] = useLocation();
 
-  // Redirect authenticated users to inbox
+  // Descobre o cargo para mandar o vendedor direto pro app dele (Meu Painel)
+  const { data: teamMe, isLoading: loadingMe } = trpc.teamAuth.me.useQuery(undefined, {
+    enabled: isAuthenticated && !loading,
+  });
+
+  // Redireciona quem já está logado: vendedor → Meu Painel; demais → Inbox
   useEffect(() => {
-    if (isAuthenticated && !loading) {
-      setLocation("/inbox");
-    }
-  }, [isAuthenticated, loading, setLocation]);
+    if (!isAuthenticated || loading || loadingMe) return;
+    const isVendedor = teamMe?.isTeamMember && teamMe?.teamMember?.cargo === "vendedor";
+    setLocation(isVendedor ? "/vendedor" : "/inbox");
+  }, [isAuthenticated, loading, loadingMe, teamMe, setLocation]);
 
   if (loading) {
     return (
