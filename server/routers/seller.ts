@@ -5,9 +5,35 @@ import {
   listSellers, listActiveSellers, getSellerById, createSeller, updateSeller, deleteSeller,
   getNextSellerInQueue, createSellerAssignment, listSellerAssignments, updateSellerAssignment,
   getStoreLocationByVehicleId, getDistinctStoreLocations,
-  getDb, logTimeline,
+  getDb, logTimeline, getTeamMemberById, getLeadByConversationId, getConversationById,
+  getSetting, upsertSetting,
 } from "../db";
 import { currentTeamMember } from "./_helpers";
+
+// Textos padrão do handoff (editáveis no painel). Placeholders: {nome} {carro} {vendedor} {numero}
+const HANDOFF_DEFAULTS = {
+  presaleNotice: "✅ {vendedor} vai continuar seu atendimento e já vai te chamar aqui no WhatsApp pelo número {numero}. É só aguardar o contato dele 😉",
+  sellerGreeting: "Oi {nome}! Aqui é o {vendedor} da Auto Inova 👋 Esse é o meu WhatsApp. Vou continuar o seu atendimento sobre o {carro}. Posso te ajudar?",
+};
+
+function fmtNumero(raw?: string | null): string {
+  const d = String(raw || "").replace(/\D/g, "");
+  if (!d) return "";
+  const n = d.startsWith("55") && d.length > 11 ? d.slice(2) : d;
+  if (n.length === 11) return `(${n.slice(0, 2)}) ${n.slice(2, 7)}-${n.slice(7)}`;
+  if (n.length === 10) return `(${n.slice(0, 2)}) ${n.slice(2, 6)}-${n.slice(6)}`;
+  return n;
+}
+
+function fillHandoff(tpl: string, vars: { nome: string; carro: string; vendedor: string; numero: string }): string {
+  return tpl
+    .replace(/\{nome\}/g, vars.nome || "")
+    .replace(/\{carro\}/g, vars.carro || "o veículo")
+    .replace(/\{vendedor\}/g, vars.vendedor || "o vendedor")
+    .replace(/\{numero\}/g, vars.numero || "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
 
 export const sellerRouter = router({
   list: protectedProcedure
@@ -95,7 +121,60 @@ export const sellerRouter = router({
         details: { slaSegundos: slaSeconds, vendedorId: member.id },
       }).catch(() => {});
 
-      return { ok: true, slaSeconds };
+      // ── Handoff pro WhatsApp do vendedor (coexistência, iniciado por ele = grátis) ──
+      const [fullMember, lead, convFull, cfgNotice, cfgGreeting] = await Promise.all([
+        getTeamMemberById(member.id).catch(() => null),
+        getLeadByConversationId(input.conversationId).catch(() => null),
+        getConversationById(input.conversationId).catch(() => null),
+        getSetting("handoff_presale_notice").catch(() => null),
+        getSetting("handoff_seller_greeting").catch(() => null),
+      ]);
+      const vendedorNome = (fullMember?.name || "").split(/\s+/)[0] || fullMember?.name || "o vendedor";
+      const vendedorNumero = fmtNumero((fullMember as any)?.whatsapp);
+      const clienteNome = (lead?.name || (convFull as any)?.contactName || "").split(/\s+/)[0] || "";
+      const carro = lead?.vehicleInterest && lead.vehicleInterest !== "não definido" ? lead.vehicleInterest : "";
+      const vars = { nome: clienteNome, carro, vendedor: vendedorNome, numero: vendedorNumero };
+
+      const notice = fillHandoff(cfgNotice || HANDOFF_DEFAULTS.presaleNotice, vars);
+      const greeting = fillHandoff(cfgGreeting || HANDOFF_DEFAULTS.sellerGreeting, vars);
+
+      // 1) Avisa o cliente no número de PRÉ-VENDA (dentro da janela de 24h = grátis)
+      try {
+        const { resolveChannelSender } = await import("../channelAdapter");
+        const sender = await resolveChannelSender(input.conversationId);
+        await sender.text(notice);
+      } catch (e) {
+        console.warn("[Handoff] não consegui avisar o cliente no pré-venda:", e);
+      }
+
+      // 2) Link pro WhatsApp do vendedor abrir já com a saudação pronta (ele toca enviar)
+      const clienteDigits = String((convFull as any)?.phone || "").replace(/\D/g, "");
+      const waLink = clienteDigits
+        ? `https://wa.me/${clienteDigits}?text=${encodeURIComponent(greeting)}`
+        : null;
+
+      return { ok: true, slaSeconds, waLink, sellerName: fullMember?.name || null, sellerPhone: vendedorNumero || null };
+    }),
+
+  /** Textos editáveis do handoff (aviso no pré-venda + saudação do vendedor). */
+  handoffConfig: protectedProcedure.query(async () => {
+    const [notice, greeting] = await Promise.all([
+      getSetting("handoff_presale_notice").catch(() => null),
+      getSetting("handoff_seller_greeting").catch(() => null),
+    ]);
+    return {
+      presaleNotice: notice ?? HANDOFF_DEFAULTS.presaleNotice,
+      sellerGreeting: greeting ?? HANDOFF_DEFAULTS.sellerGreeting,
+      defaults: HANDOFF_DEFAULTS,
+    };
+  }),
+
+  saveHandoffConfig: adminProcedure
+    .input(z.object({ presaleNotice: z.string().max(1000), sellerGreeting: z.string().max(1000) }))
+    .mutation(async ({ input, ctx }) => {
+      await upsertSetting("handoff_presale_notice", input.presaleNotice, (ctx as any)?.user?.id);
+      await upsertSetting("handoff_seller_greeting", input.sellerGreeting, (ctx as any)?.user?.id);
+      return { ok: true };
     }),
 
   getById: protectedProcedure

@@ -69,12 +69,17 @@ export default function MeuPainel() {
   // Fila "para atender" (leads que caíram e aguardam o aceite do vendedor)
   const queueQuery = trpc.seller.myQueue.useQuery(undefined, { refetchInterval: 10000, refetchOnWindowFocus: true });
   const acceptMut = trpc.seller.accept.useMutation({
-    onSuccess: (r, vars) => {
+    onSuccess: (r: any, vars) => {
       queueQuery.refetch();
       digestQuery.refetch();
-      const seg = (r as any)?.slaSeconds;
+      const seg = r?.slaSeconds;
       toast.success(seg != null ? `Lead atendido em ${cronometro(seg)} ⏱️` : "Lead atendido!");
-      setLocation(`/inbox?conv=${vars.conversationId}`);
+      // Abre o WhatsApp do vendedor já com a saudação pronta (ele só toca enviar)
+      if (r?.waLink) {
+        window.open(r.waLink, "_blank");
+      } else {
+        setLocation(`/inbox?conv=${vars.conversationId}`);
+      }
     },
     onError: (e) => toast.error(e.message || "Não consegui registrar o atendimento."),
   });

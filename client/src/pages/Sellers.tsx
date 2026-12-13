@@ -123,6 +123,17 @@ export default function Sellers() {
     onError: (err) => toast.error("Erro: " + err.message),
   });
 
+  // Mensagens de handoff (editáveis)
+  const handoffQuery = trpc.seller.handoffConfig.useQuery();
+  const [hoNotice, setHoNotice] = useState<string | null>(null);
+  const [hoGreeting, setHoGreeting] = useState<string | null>(null);
+  const saveHandoff = trpc.seller.saveHandoffConfig.useMutation({
+    onSuccess: () => { handoffQuery.refetch(); toast.success("Mensagens salvas"); },
+    onError: (err) => toast.error("Erro: " + err.message),
+  });
+  const noticeVal = hoNotice ?? handoffQuery.data?.presaleNotice ?? "";
+  const greetingVal = hoGreeting ?? handoffQuery.data?.sellerGreeting ?? "";
+
   // Stats
   const sellers = sellersQuery.data || [];
   const stores = storesQuery.data || [];
@@ -257,6 +268,61 @@ export default function Sellers() {
             Novo Vendedor
           </Button>
         </div>
+
+        {/* Mensagens do handoff (quando o vendedor clica em Atender) */}
+        <Card>
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base">Mensagens ao passar o lead pro vendedor</CardTitle>
+            <p className="text-sm text-muted-foreground">
+              Quando o vendedor toca <strong>Atender</strong>, o cliente recebe um aviso no número de
+              pré-venda e abre o WhatsApp do vendedor já com a saudação pronta (ele só confere e envia).
+              Use os marcadores <code className="text-xs bg-muted px-1 rounded">{"{nome}"}</code>{" "}
+              <code className="text-xs bg-muted px-1 rounded">{"{carro}"}</code>{" "}
+              <code className="text-xs bg-muted px-1 rounded">{"{vendedor}"}</code>{" "}
+              <code className="text-xs bg-muted px-1 rounded">{"{numero}"}</code>.
+            </p>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div>
+              <Label className="text-xs">Aviso ao cliente (sai do número de pré-venda)</Label>
+              <textarea
+                value={noticeVal}
+                onChange={(e) => setHoNotice(e.target.value)}
+                rows={2}
+                className="mt-1 w-full text-sm rounded-md border bg-transparent px-3 py-2 outline-none focus:ring-1 focus:ring-ring resize-y"
+                placeholder={handoffQuery.data?.defaults?.presaleNotice}
+              />
+            </div>
+            <div>
+              <Label className="text-xs">Saudação do vendedor (abre no WhatsApp dele)</Label>
+              <textarea
+                value={greetingVal}
+                onChange={(e) => setHoGreeting(e.target.value)}
+                rows={3}
+                className="mt-1 w-full text-sm rounded-md border bg-transparent px-3 py-2 outline-none focus:ring-1 focus:ring-ring resize-y"
+                placeholder={handoffQuery.data?.defaults?.sellerGreeting}
+              />
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <Button
+                variant="outline" size="sm"
+                onClick={() => {
+                  setHoNotice(handoffQuery.data?.defaults?.presaleNotice ?? "");
+                  setHoGreeting(handoffQuery.data?.defaults?.sellerGreeting ?? "");
+                }}
+              >
+                Restaurar padrão
+              </Button>
+              <Button
+                size="sm"
+                disabled={saveHandoff.isPending}
+                onClick={() => saveHandoff.mutate({ presaleNotice: noticeVal, sellerGreeting: greetingVal })}
+              >
+                {saveHandoff.isPending ? "Salvando..." : "Salvar mensagens"}
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
 
         {/* Stats Cards */}
         <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
