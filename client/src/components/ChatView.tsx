@@ -1599,16 +1599,19 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
           </div>
         )}
 
-        {/* Copiloto do vendedor — faixa compacta acima do campo de escrever (opcional) */}
+        {/* Copiloto do vendedor — só no desktop. No celular ele atrapalhava a área de
+            envio, então fica escondido para a conversa respirar. */}
         {!noteMode && (
-          <SellerCopilotPanel
-            conversationId={conversationId}
-            enabled={copilotEnabled}
-            toggling={copilotToggle.isPending}
-            onToggle={(v) => copilotToggle.mutate({ conversationId, enabled: v })}
-            onUse={(text) => { setNewMessage(text); setTimeout(() => inputRef.current?.focus(), 30); }}
-            lastMessageId={copilotLastMsgId}
-          />
+          <div className="hidden lg:block">
+            <SellerCopilotPanel
+              conversationId={conversationId}
+              enabled={copilotEnabled}
+              toggling={copilotToggle.isPending}
+              onToggle={(v) => copilotToggle.mutate({ conversationId, enabled: v })}
+              onUse={(text) => { setNewMessage(text); setTimeout(() => inputRef.current?.focus(), 30); }}
+              lastMessageId={copilotLastMsgId}
+            />
+          </div>
         )}
 
         {isRecording ? (
