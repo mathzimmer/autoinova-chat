@@ -127,7 +127,7 @@ export default function MeuPainel() {
   return (
     <div className="flex flex-col h-full bg-background overflow-hidden">
       {/* Cabeçalho */}
-      <div className="shrink-0 px-4 pt-4 pb-3 border-b border-border bg-card">
+      <div className="shrink-0 pl-14 pr-4 lg:px-4 pt-4 pb-3 border-b border-border bg-card">
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
             <h1 className="text-lg font-semibold text-foreground truncate">

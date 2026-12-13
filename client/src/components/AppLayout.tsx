@@ -24,7 +24,7 @@ import {
   Smartphone, UsersRound, Settings, LogOut, Loader2, Sun, Moon,
   GitBranch, Power, BotOff, Building2, Bell, CheckCheck, Search,
   PanelLeftClose, PanelLeftOpen, Car, Users, BookUser, LifeBuoy,
-  Sparkles, Trophy, GraduationCap, ShieldCheck, Brain,
+  Sparkles, Trophy, GraduationCap, ShieldCheck, Brain, Menu,
 } from "lucide-react";
 import { useTheme } from "@/contexts/ThemeContext";
 import { useLocation } from "wouter";
@@ -93,7 +93,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const { theme, toggleTheme, switchable } = useTheme();
 
   // Sidebar expandida/compacta (persistida no localStorage)
-  const [expanded, setExpanded] = useState<boolean>(() => {
+  const [rawExpanded, setExpanded] = useState<boolean>(() => {
     try { return localStorage.getItem("sidebar_expanded") === "true"; } catch { return false; }
   });
   const toggleSidebar = () => {
@@ -103,6 +103,22 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       return next;
     });
   };
+
+  // No celular o menu vira uma GAVETA (off-canvas): fica fora da tela e a conversa
+  // ocupa tudo. Um botão abre por cima. No desktop continua como barra lateral fixa.
+  const [isMobile, setIsMobile] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerWidth < 1024 : false,
+  );
+  useEffect(() => {
+    const onResize = () => setIsMobile(window.innerWidth < 1024);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  // Quando aberto no celular, mostra o menu completo (com rótulos)
+  const expanded = isMobile ? true : rawExpanded;
+  // Fecha a gaveta ao trocar de tela
+  useEffect(() => { setMobileNavOpen(false); }, [location]);
 
   // Paleta de comandos ⌘K / Ctrl+K
   const [cmdOpen, setCmdOpen] = useState(false);
@@ -279,11 +295,35 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="flex h-screen overflow-hidden bg-background">
-      {/* Sidebar Limpa e Produtiva (expansível) */}
+      {/* Backdrop da gaveta (só no celular, quando aberta) */}
+      {mobileNavOpen && (
+        <div
+          className="fixed inset-0 z-40 bg-black/40 lg:hidden"
+          onClick={() => setMobileNavOpen(false)}
+          aria-hidden
+        />
+      )}
+
+      {/* Botão de menu flutuante (só no celular) */}
+      {!mobileNavOpen && (
+        <button
+          onClick={() => setMobileNavOpen(true)}
+          className="lg:hidden fixed top-2 left-2 z-30 h-9 w-9 rounded-full bg-card/90 backdrop-blur border border-border shadow-md flex items-center justify-center text-foreground active:scale-95"
+          title="Menu"
+          aria-label="Abrir menu"
+        >
+          <Menu className="h-5 w-5" />
+        </button>
+      )}
+
+      {/* Sidebar Limpa e Produtiva (expansível) — gaveta no celular, fixa no desktop */}
       <nav
         className={`${
-          expanded ? "w-56" : "w-16"
-        } shrink-0 flex flex-col py-3 bg-sidebar border-r border-border h-full transition-all duration-200`}
+          isMobile ? "w-64" : expanded ? "w-56" : "w-16"
+        } shrink-0 flex flex-col py-3 bg-sidebar border-r border-border h-full transition-transform duration-200
+        fixed inset-y-0 left-0 z-50 lg:static lg:z-auto lg:translate-x-0 ${
+          mobileNavOpen ? "translate-x-0 shadow-2xl" : "-translate-x-full"
+        }`}
       >
         {/* Header / Brand */}
         <div className={`flex items-center shrink-0 mb-3 ${expanded ? "px-3 justify-between" : "justify-center"}`}>
@@ -304,9 +344,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           </button>
           {expanded && (
             <button
-              onClick={toggleSidebar}
+              onClick={() => { if (isMobile) setMobileNavOpen(false); else toggleSidebar(); }}
               className="h-7 w-7 rounded-md flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-accent"
-              title="Recolher menu"
+              title={isMobile ? "Fechar menu" : "Recolher menu"}
             >
               <PanelLeftClose className="h-4 w-4" />
             </button>

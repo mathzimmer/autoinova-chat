@@ -836,7 +836,7 @@ export default function ChatView({ conversationId, onBack, panelToggle }: Props)
     <div className="flex flex-col h-full bg-background">
 
       {/* ── Header ── */}
-      <div className="h-16 border-b border-border flex items-center px-2 sm:px-4 gap-1.5 sm:gap-3 shrink-0 bg-[#f0f2f5]">
+      <div className="h-16 border-b border-border flex items-center pl-12 pr-2 lg:px-4 gap-1.5 sm:gap-3 shrink-0 bg-[#f0f2f5]">
         {onBack && (
           <Button variant="ghost" size="icon" onClick={onBack} className="lg:hidden h-8 w-8 shrink-0 text-[#54656f] hover:text-[#111b21]">
             <ArrowLeft className="h-4 w-4" />
