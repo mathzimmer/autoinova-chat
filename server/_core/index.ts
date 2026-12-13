@@ -167,6 +167,9 @@ async function startServer() {
   // Resumo Diário de Leads por Vendedor (envio automático às 17h BRT se habilitado)
   import("../dailyLeadDigest").then((m) => m.startDailyDigestJob()).catch(() => {});
 
+  // SLA de atendimento: reatribui leads não atendidos pro próximo vendedor (a cada 1min)
+  import("../leadAssignmentSla").then((m) => m.startLeadAssignmentSla()).catch(() => {});
+
   // Lembrete de "sem resposta" nos fluxos (a cada 60s)
   setInterval(() => {
     import("../flowEngine").then(m => m.runFlowNoReplyCheck().catch(e => console.error("[FlowNoReply] erro:", e)));

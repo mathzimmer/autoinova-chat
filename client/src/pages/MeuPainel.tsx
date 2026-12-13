@@ -1,9 +1,10 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useLocation } from "wouter";
 import { trpc } from "@/lib/trpc";
+import { toast } from "sonner";
 import {
   Loader2, RefreshCw, Clock, Flame, Sparkles, Trophy, ChevronRight,
-  CreditCard, Car, MessageSquare, Search, X,
+  CreditCard, Car, MessageSquare, Search, X, Hand, Zap,
 } from "lucide-react";
 
 /**
@@ -46,6 +47,14 @@ function iniciais(nome?: string): string {
   return ((p[0]?.[0] || "") + (p[1]?.[0] || "")).toUpperCase() || "?";
 }
 
+function cronometro(segundos: number): string {
+  const s = Math.max(0, Math.round(segundos));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  if (m >= 60) { const h = Math.floor(m / 60); return `${h}h ${m % 60}min`; }
+  return `${m}:${String(r).padStart(2, "0")}`;
+}
+
 export default function MeuPainel() {
   const [, setLocation] = useLocation();
   const [filtro, setFiltro] = useState<Filtro>("aguardando");
@@ -56,6 +65,27 @@ export default function MeuPainel() {
     {},
     { refetchInterval: 30000, refetchOnWindowFocus: true },
   );
+
+  // Fila "para atender" (leads que caíram e aguardam o aceite do vendedor)
+  const queueQuery = trpc.seller.myQueue.useQuery(undefined, { refetchInterval: 10000, refetchOnWindowFocus: true });
+  const acceptMut = trpc.seller.accept.useMutation({
+    onSuccess: (r, vars) => {
+      queueQuery.refetch();
+      digestQuery.refetch();
+      const seg = (r as any)?.slaSeconds;
+      toast.success(seg != null ? `Lead atendido em ${cronometro(seg)} ⏱️` : "Lead atendido!");
+      setLocation(`/inbox?conv=${vars.conversationId}`);
+    },
+    onError: (e) => toast.error(e.message || "Não consegui registrar o atendimento."),
+  });
+
+  // Relógio que avança 1x por segundo (cronômetros vivos da fila)
+  const [agora, setAgora] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setAgora(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+  const fila = (queueQuery.data as any[]) || [];
 
   const primeiroNome = ((me as any)?.teamMember?.name || "").trim().split(/\s+/)[0] || "";
 
@@ -165,6 +195,51 @@ export default function MeuPainel() {
           )}
         </div>
       </div>
+
+      {/* ⚡ Para atender agora (fila de aceite com cronômetro) */}
+      {fila.length > 0 && (
+        <div className="shrink-0 px-3 pt-3 space-y-2">
+          <div className="flex items-center gap-1.5 px-1">
+            <Zap className="h-4 w-4 text-amber-500" />
+            <span className="text-xs font-semibold text-foreground">Para atender agora</span>
+            <span className="text-[11px] font-bold px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-600">{fila.length}</span>
+          </div>
+          {fila.map((q: any) => {
+            const seg = Math.max(0, Math.round((agora - Number(q.assignedAt)) / 1000));
+            const urgente = seg >= 180; // 3min+
+            return (
+              <div
+                key={q.conversationId}
+                className={`rounded-2xl border p-3 ${urgente ? "border-red-500/50 bg-red-500/[0.04]" : "border-amber-500/40 bg-amber-500/[0.04]"}`}
+              >
+                <div className="flex items-center gap-3">
+                  <div className="h-11 w-11 shrink-0 rounded-full bg-primary/10 flex items-center justify-center text-sm font-semibold text-primary">
+                    {iniciais(q.name)}
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <p className="font-semibold text-sm text-foreground truncate">{q.name}</p>
+                    <p className="flex items-center gap-1 text-xs text-muted-foreground truncate mt-0.5">
+                      {q.vehicle ? <><Car className="h-3 w-3 shrink-0" /> <span className="truncate">{q.vehicle}</span></> : "Novo lead"}
+                    </p>
+                  </div>
+                  <div className={`shrink-0 flex items-center gap-1 text-sm font-bold tabular-nums ${urgente ? "text-red-600" : "text-amber-600"}`}>
+                    <Clock className="h-3.5 w-3.5" /> {cronometro(seg)}
+                  </div>
+                </div>
+                <button
+                  onClick={() => acceptMut.mutate({ conversationId: q.conversationId })}
+                  disabled={acceptMut.isPending}
+                  className="mt-2.5 w-full h-11 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all disabled:opacity-60"
+                >
+                  {acceptMut.isPending && acceptMut.variables?.conversationId === q.conversationId
+                    ? <Loader2 className="h-4 w-4 animate-spin" />
+                    : <><Hand className="h-4 w-4" /> Atender</>}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {/* Chips de filtro / contadores */}
       <div className="shrink-0 flex items-center gap-2 px-4 py-3 overflow-x-auto [&::-webkit-scrollbar]:hidden" style={{ scrollbarWidth: "none" }}>

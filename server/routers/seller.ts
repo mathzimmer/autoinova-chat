@@ -5,13 +5,97 @@ import {
   listSellers, listActiveSellers, getSellerById, createSeller, updateSeller, deleteSeller,
   getNextSellerInQueue, createSellerAssignment, listSellerAssignments, updateSellerAssignment,
   getStoreLocationByVehicleId, getDistinctStoreLocations,
+  getDb, logTimeline,
 } from "../db";
+import { currentTeamMember } from "./_helpers";
 
 export const sellerRouter = router({
   list: protectedProcedure
     .input(z.object({ storeLocation: z.string().optional() }).optional())
     .query(async ({ input }) => {
       return listSellers(input?.storeLocation);
+    }),
+
+  /** Fila do vendedor logado: leads que caíram pra ele e ainda não foram atendidos. */
+  myQueue: protectedProcedure.query(async ({ ctx }) => {
+    const db = await getDb();
+    const member = await currentTeamMember(ctx);
+    if (!db || !member) return [] as any[];
+    const { sellerAssignments, conversations, leads } = await import("../../drizzle/schema");
+    const { and, eq, asc } = await import("drizzle-orm");
+    const rows = await db
+      .select({
+        conversationId: sellerAssignments.conversationId,
+        assignedAt: sellerAssignments.assignedAt,
+        customerName: sellerAssignments.customerName,
+        customerPhone: sellerAssignments.customerPhone,
+        leadId: conversations.leadId,
+        contactName: conversations.contactName,
+        leadName: leads.name,
+        vehicleInterest: leads.vehicleInterest,
+        temperature: leads.temperature,
+      })
+      .from(sellerAssignments)
+      .innerJoin(conversations, eq(conversations.id, sellerAssignments.conversationId))
+      .leftJoin(leads, eq(leads.id, conversations.leadId))
+      .where(and(eq(sellerAssignments.status, "pending"), eq(conversations.assignedTo, member.id)))
+      .orderBy(asc(sellerAssignments.assignedAt))
+      .limit(50);
+
+    const now = Date.now();
+    return rows.map((r: any) => ({
+      conversationId: r.conversationId,
+      leadId: r.leadId ?? null,
+      name: r.leadName || r.contactName || r.customerName || r.customerPhone || "Cliente",
+      phone: r.customerPhone || null,
+      vehicle: r.vehicleInterest && r.vehicleInterest !== "não definido" ? r.vehicleInterest : null,
+      temperature: r.temperature || null,
+      assignedAt: r.assignedAt ? Number(new Date(r.assignedAt).getTime()) : now,
+      waitingSeconds: r.assignedAt ? Math.max(0, Math.round((now - new Date(r.assignedAt).getTime()) / 1000)) : 0,
+    }));
+  }),
+
+  /** "Atender": o vendedor assume o lead e para o cronômetro de SLA. */
+  accept: protectedProcedure
+    .input(z.object({ conversationId: z.number() }))
+    .mutation(async ({ ctx, input }) => {
+      const db = await getDb();
+      const member = await currentTeamMember(ctx);
+      if (!db) throw new Error("DB indisponível");
+      if (!member) throw new Error("Apenas membros da equipe podem atender");
+      const { sellerAssignments, conversations } = await import("../../drizzle/schema");
+      const { and, eq, desc } = await import("drizzle-orm");
+
+      const pending = (await db
+        .select()
+        .from(sellerAssignments)
+        .where(and(eq(sellerAssignments.conversationId, input.conversationId), eq(sellerAssignments.status, "pending")))
+        .orderBy(desc(sellerAssignments.assignedAt))
+        .limit(1))[0];
+
+      const now = new Date();
+      let slaSeconds: number | null = null;
+      if (pending) {
+        slaSeconds = Math.round((now.getTime() - new Date(pending.assignedAt).getTime()) / 1000);
+        await db.update(sellerAssignments)
+          .set({ status: "contacted", contactedAt: now })
+          .where(eq(sellerAssignments.id, pending.id));
+      }
+      // Garante que a conversa fica comigo e sai do modo IA
+      const conv = (await db.select({ leadId: conversations.leadId }).from(conversations).where(eq(conversations.id, input.conversationId)).limit(1))[0];
+      await db.update(conversations)
+        .set({ assignedTo: member.id, routingState: "handed_off", aiActive: false, updatedAt: now } as any)
+        .where(eq(conversations.id, input.conversationId));
+
+      await logTimeline({
+        conversationId: input.conversationId,
+        leadId: conv?.leadId ?? undefined,
+        userId: member.id,
+        action: "lead_aceito",
+        details: { slaSegundos: slaSeconds, vendedorId: member.id },
+      }).catch(() => {});
+
+      return { ok: true, slaSeconds };
     }),
 
   getById: protectedProcedure
